@@ -7,7 +7,6 @@ No database and no network: `submit_grift` is replaced by a recorder, the verifi
 from __future__ import annotations
 
 import json
-import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,7 +18,7 @@ from tap_plugin.github_core.collectors.sbom_attestation_collector.errors import 
     VerifierUnavailable,
 )
 
-from tap_cares.collectors.config import CollectorConfig
+from tap_cares.tests.fakes import fake_config
 
 from .sbom_attestation_support import (
     DIGEST,
@@ -67,7 +66,7 @@ def _build(config_file, verifier=None, lister=None):
     Collector.config_path = config_file
     Collector.verifier = verifier
     Collector.lister = lister
-    collector = Collector(CollectorConfig(uuid.uuid4(), uuid.uuid4()))
+    collector = Collector(fake_config())
     collector.submitted = []  # type: ignore[attr-defined]
     collector.submit_grift = lambda document, **kw: collector.submitted.append((document, kw))  # type: ignore[attr-defined,method-assign]
     return collector
@@ -279,7 +278,7 @@ class TestSelfTest:
         import shutil
 
         monkeypatch.setattr(shutil, "which", lambda name: gh)
-        return Collector.self_test()
+        return Collector.self_test(fake_config())
 
     def test_ready_when_config_trust_list_credential_and_gh_are_present(self, config_file, monkeypatch):
         result = self._run(config_file, monkeypatch)

@@ -21,24 +21,26 @@ dynamic = ["version"]
 # It rides with the plugin — uv resolves it when the pre-boot stage installs github_core.
 dependencies = [
     "PyYAML>=6.0.2",
+    # Every plugin floor below is that plugin's TAP 0.6.0 reset release: an older one carries the pre-reset
+    # migration chain, which core 0.6.0 cannot load.
     # The collector imports identity_core.issuer to mint the OIDC issuer node and
     # ENABLED_ON targets its type — a code + vocabulary dependency (downward-only).
-    "identity-core-tap",
+    "identity-core-tap>=0.2.0,<0.3",
     # The collector mints git_core's repository / ref / commit ids through
     # tap_plugin.git_core.identity and emits those neutral types (github-core#76).
-    "git-core-tap>=0.1.0,<0.2",
+    "git-core-tap>=0.2.0,<0.3",
     # The collector mints compliance_core__compliance_finding for every scanner alert and
     # DETAILS_FINDING targets its type — a vocabulary + type dependency (github-core#89).
-    "compliance-core-tap>=0.5.0,<0.9",
+    "compliance-core-tap>=0.9.0,<0.10",
     # sbom_vulnerabilities.py calls computing_core's parse_cyclonedx_vulnerabilities result types and names
     # packages / libraries by natural key — a code + type dependency, downward-only. 0.11.0 is the first
     # release keying host on the tap.computing.host_type identity dimension (unified-systems-com/tap#1355).
-    "computing-core-tap>=0.11.0,<0.12",
+    "computing-core-tap>=0.12.0,<0.13",
     # collectors/sbom_attestation_collector/verifier.py verifies SBOM attestation bundles in process with
     # sigstore_core.verify.verify_dsse_bundle and reads the signed predicate with sigstore_core.statement —
     # a code dependency, downward-only. sigstore_core owns the `sigstore` library; this plugin never imports it.
-    # 0.5.0 is the first release carrying verify_dsse_bundle.
-    "sigstore-core-tap>=0.5.0,<0.6",
+    # 0.5.0 was the first release carrying verify_dsse_bundle.
+    "sigstore-core-tap>=0.6.0,<0.7",
 ]
 
 [project.entry-points."tap.plugins"]

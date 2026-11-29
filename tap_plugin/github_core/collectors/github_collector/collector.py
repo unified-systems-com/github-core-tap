@@ -27,7 +27,9 @@ from tap_plugin.github_core.models.pull_request import PullRequest
 from tap_plugin.github_core.models.status_check import StatusCheck
 from tap_plugin.identity_core.issuer import oidc_issuer_id, oidc_issuer_node_envelope
 
+from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors import (
+    CollectorConfig,
     CollectorDocRef,
     CollectorReadinessStatus,
     CollectorSelfTestResult,
@@ -601,6 +603,15 @@ class GithubCollector(CollectorBase):
     because GitHub's GraphQL API exposes no Actions executions.
     """
 
+    #: The run-configuration declaration core requires of every collector class (TAP 0.6.0,
+    #: req-tap-cares-runconfig-schema). Nothing is configurable per run today: the account or repo
+    #: scope travels with the credential, so the collector has exactly one configuration, the one
+    #: grift/run-configuration.grift.json seeds. One run at a time: two overlapping walks of the
+    #: same estate would race each other's falsification and completeness records.
+    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
+
     # Config layer keyed by `owner/repo`, populated in run(); empty for a repos-only scope and on
     # any path that does not go through run(), so every reader must treat it as optional.
     _config: ClassVar[dict[str, Any]] = {}
@@ -612,7 +623,7 @@ class GithubCollector(CollectorBase):
     _org_actions_policy_state: str = ""
 
     @classmethod
-    def self_test(cls) -> CollectorSelfTestResult:
+    def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
         """Operator-facing readiness check for the github_core collector.
 
         Checks in order; each short-circuits the rest on failure with an actionable readiness

@@ -32,6 +32,8 @@ from tap_plugin.github_core.collectors.github_collector.secret import (
     initial_run_limit,
 )
 
+from tap_cares.tests.fakes import fake_config
+
 from .envelopes import edge_to, envelope_key
 
 
@@ -495,7 +497,7 @@ class TestSelfTest:
             raise SecretNotFoundError("github_core/collector secret not found")
 
         monkeypatch.setattr(mod, "resolve_github_secret", _raise)
-        result = mod.GithubCollector.self_test()
+        result = mod.GithubCollector.self_test(fake_config())
         assert result.status == "unconfigured"
         assert not result.runnable
         assert any(c.is_failure and c.code == "GITHUB_SECRET_PRESENT" for c in result.checks)
@@ -509,7 +511,7 @@ class TestSelfTest:
             raise SecretValidationError("bad shape: 'token' missing")
 
         monkeypatch.setattr(mod, "resolve_github_secret", _raise)
-        result = mod.GithubCollector.self_test()
+        result = mod.GithubCollector.self_test(fake_config())
         assert result.status == "misconfigured"
         assert any(c.is_failure and c.code == "GITHUB_SECRET_VALID" for c in result.checks)
 
@@ -545,7 +547,7 @@ class TestSelfTest:
 
         monkeypatch.setattr(mod, "resolve_github_secret", _good_secret)
         monkeypatch.setattr(mod, "GithubClient", _StubClient)
-        result = mod.GithubCollector.self_test()
+        result = mod.GithubCollector.self_test(fake_config())
         assert result.status == "error"
         codes = {c.code: c.is_failure for c in result.checks}
         assert codes["GITHUB_REPO_ACCESS:good/repo"] is False
@@ -722,7 +724,7 @@ class TestAccountScope:
 
         monkeypatch.setattr(mod, "resolve_github_secret", _secret)
         monkeypatch.setattr(mod, "GithubClient", _Stub)
-        result = mod.GithubCollector.self_test()
+        result = mod.GithubCollector.self_test(fake_config())
         assert result.runnable, [c.message for c in result.checks]
         codes = {c.code: c.is_failure for c in result.checks}
         assert codes["GITHUB_OWNER_ACCESS:o"] is False

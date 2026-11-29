@@ -12,7 +12,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, ClassVar
 
+from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors import (
+    CollectorConfig,
     CollectorDocRef,
     CollectorReadinessStatus,
     CollectorSelfTestResult,
@@ -63,6 +65,15 @@ _DOCS = (
 class SbomAttestationCollector(CollectorBase):
     """Fetch, verify and feed signed SBOM attestations to the SBOM vulnerability mapping."""
 
+    #: The run-configuration declaration core requires of every collector class (TAP 0.6.0,
+    #: req-tap-cares-runconfig-schema). Nothing is configurable per run today: the subjects and the
+    #: trust list are read from the operator's config file beside the credential (config.py), so
+    #: the collector has exactly one configuration, the one grift/run-configuration.grift.json
+    #: seeds. One run at a time: two overlapping runs would land the same revisions twice.
+    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
+
     #: Tests replace these to run offline (req-github-core-sbom-attestations-8). Production builds the
     #: `gh`-backed verifier and the REST lister from the collector credential.
     verifier: ClassVar[AttestationVerifier | None] = None
@@ -79,7 +90,7 @@ class SbomAttestationCollector(CollectorBase):
         return Path(settings.TAP_SECRETS_ROOT) / GITHUB_SECRET_REF.scope / CONFIG_FILENAME
 
     @classmethod
-    def self_test(cls) -> CollectorSelfTestResult:
+    def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
         """Config valid, trust list valid, credential placed, and `gh` present when no verifier is injected."""
         checks: list[Any] = []
 
