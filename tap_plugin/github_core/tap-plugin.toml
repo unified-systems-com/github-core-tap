@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.15.0" # x-release-please-version
+plugin_version = "0.15.1" # x-release-please-version
 requires_tap = ">=0.6.0"  # 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0 migration reset, tap#1397); the collectors declare RUN_CONFIGURATION (0.6.0 run configurations)
 slug = "github_core"
 name = "TAP GitHub Core"
@@ -120,4 +120,4 @@ run_configuration = "grift/run-configuration.grift.json"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "1253f31dbf098c873479e6f520485fc21bb23e902b11f3e13d7f7ff57dd0ab4e"
+sha256 = "e1f4c594dc87fc691617c54c5d9eed2fd356f4189ec77d9f0694eef112611c46"
