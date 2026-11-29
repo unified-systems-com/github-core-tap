@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.15.0](https://github.com/unified-systems-com/github-core-tap/compare/v0.14.4...v0.15.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* needs TAP >= 0.6.0; a database holding the pre-reset chain must be reloaded. Collectors run against their seeded run configuration, and self_test takes a CollectorConfig.
+
+### Features
+
+* reset to one 0001_baseline at the TAP 0.6.0 floor ([9b73322](https://github.com/unified-systems-com/github-core-tap/commit/9b73322ac1d8302bfa736bd9216116ed085e8122))
+
+
+### Bug Fixes
+
+* raise the plugin dependency floors to their TAP 0.6.0 reset releases ([46ab27f](https://github.com/unified-systems-com/github-core-tap/commit/46ab27fef099d9695dc45dffd62581588e3351d3))
+
 ## [0.14.4](https://github.com/unified-systems-com/github-core-tap/compare/v0.14.3...v0.14.4) (2026-11-25)
 
 
