@@ -24,6 +24,6 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    uses: unified-systems-com/tap/.github/workflows/plugin-release-sbom.yml@2338a593f89afde5db271d2fad4572539babef1f # v0.4.7
+    uses: unified-systems-com/tap/.github/workflows/plugin-release-sbom.yml@9006ac12107c406fbf12a650dd4e8eb6492e86c9 # v0.6.0
     with:
       plugin_slug: github_core

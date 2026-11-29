@@ -1,7 +1,7 @@
 {
   "metadata": {
     "grift_version": "1",
-    "spine_version": 1,
+    "spine_version": 2,
     "type_versions": {
       "USES_DEFAULT_ELEVATION": 1,
       "USES_ELEVATION": 1,
@@ -9,7 +9,7 @@
       "USES_PANEL": 1,
       "USES_PROJECTION": 1,
       "USES_SEARCH": 1,
-      "batch": 1,
+      "batch": 2,
       "elevation": 1,
       "layout": 1,
       "page": 1,

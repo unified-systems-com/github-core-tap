@@ -30,9 +30,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    # Pinned to unified-systems-com/tap v0.5.0 (af6c940e52bc68b50add3b9ff63e600da8265e58), the release this plugin's
-    # 0024_history_event_time migration targets; plugin-ci's harness is the floor and runs `makemigrations --check`
+    # Pinned to unified-systems-com/tap v0.6.0 (9006ac12107c406fbf12a650dd4e8eb6492e86c9), the release this plugin's
+    # 0001_baseline migration targets; plugin-ci's harness is the floor and runs `makemigrations --check`
     # over the plugin's models. Renovate does not track this pin: move it on purpose.
-    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@af6c940e52bc68b50add3b9ff63e600da8265e58
+    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@9006ac12107c406fbf12a650dd4e8eb6492e86c9 # v0.6.0
     with:
       plugin_slug: github_core

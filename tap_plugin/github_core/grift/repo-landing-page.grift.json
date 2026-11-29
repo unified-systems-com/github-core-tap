@@ -1,10 +1,10 @@
 {
   "metadata": {
     "grift_version": "1",
-    "spine_version": 1,
+    "spine_version": 2,
     "type_versions": {
       "USES_PANEL": 1,
-      "batch": 1,
+      "batch": 2,
       "page": 1,
       "panel": 1
     }

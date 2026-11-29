@@ -1,19 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.14.4" # x-release-please-version
-# 0.5.0 (2026-11-25): the first core release with event time on history rows (tap_grid 0024_history_event_time),
-# which migration 0024_history_event_time depends on.
-# 0.4.7 (2026-11-23): the first core release carrying tap_grid.event_time (Moment, Interval,
-# NO_EVENT_TIME, the JSON member path and declaration_problems) that every model's EVENT_TIME
-# imports (req-grid-entity-event-time).
-# 0.2.1 (2026-09-22): the first core release carrying tap_cares.collectors.run_with_ceiling
-# (unified-systems-com/tap#753, unified-systems-com/tap#750) — this PR's own _under_ceiling
-# de-duplicates onto it, so the floor names the release that actually has the symbol.
-# 0.2.0: the first core release carrying the reconciliation primitives this plugin adopts
-# (tap#574 completeness, tap#596 candidates, tap#644 falsifiers + the manifest [falsifiers] table,
-# tap#652 the reconcile verb; github-core#151). 0.1.6, the release before it, refuses the
-# [falsifiers] key at manifest parse; 0.1.7 was never cut — the natural-key change bumped the
-# minor, so the floor names the release that exists.
-requires_tap = ">=0.5.0"  # 0024_history_event_time depends on tap_grid 0024 (core v0.5.0: event time on history rows)
+requires_tap = ">=0.6.0"  # 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0 migration reset, tap#1397); the collectors declare RUN_CONFIGURATION (0.6.0 run configurations)
 slug = "github_core"
 name = "TAP GitHub Core"
 description = "GitHub Actions models — the pipeline as declared (workflows, jobs, rulesets, environments) and as run (runs, jobs, runners, caches) — and what it produces (releases, artifacts, packages)."
@@ -126,8 +113,11 @@ github_core__app_installation = "tap_plugin.github_core.falsifiers.AppInstallati
 dimension = "grift/dimension.grift.json"
 repo-landing-page = "grift/repo-landing-page.grift.json"
 workflow-page = "grift/workflow-page.grift.json"
+# One not_configurable run configuration per collector (TAP 0.6.0, req-tap-cares-runconfig-seed-guard-2):
+# a collector cannot run, even to self-test, without its configuration.
+run_configuration = "grift/run-configuration.grift.json"
 
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "b33dd533081a21bce06afd5fbc2cf02d1df2a782b367d970d3d7397bf1dbdabb"
+sha256 = "63839630007f42f7006f6e1f8ea5013e2906717e4ef185ea347ffb9273678d3f"

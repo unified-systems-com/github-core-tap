@@ -36,7 +36,7 @@ from tap_plugin.github_core.models.collection_scope import (
     CollectionScope,
 )
 
-from tap_cares.collectors.config import CollectorConfig
+from tap_cares.tests.fakes import fake_config
 from tap_grid.services import create_node
 
 from .envelopes import edge_from, edge_to, envelope_key
@@ -123,7 +123,7 @@ def _collector(auth: _Auth, *, account_type: str = "Organization", org_detail: d
     stubbed — the plan is derived from whatever `/orgs/{login}` answered."""
     c = GithubCollector.__new__(GithubCollector)
     c.results = {"info": [], "warn": [], "error": []}
-    c.config = CollectorConfig(collector_entity_id=uuid4(), collection_job_entity_id=uuid4())
+    c.config = fake_config()
     c._auth = auth
     c._account_type = ""
     c._org_detail = None

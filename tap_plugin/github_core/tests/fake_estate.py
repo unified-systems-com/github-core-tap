@@ -25,6 +25,7 @@ from typing import Any
 
 from tap_cares.models import Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
+from tap_cares.tests.fakes import seed_test_configurations
 
 from .fake_github import FakeGithub
 
@@ -91,7 +92,7 @@ def fake_rest() -> FakeGithub:
 
 
 def register(cls: type) -> Collector:
-    """Register the collector and return its row. Call inside `isolated_registry`."""
+    """Register the collector, seed its run configuration and return its row. Call inside `isolated_registry`."""
     register_collector(
         key="github_core",
         scope="github_core",
@@ -100,6 +101,9 @@ def register(cls: type) -> Collector:
         description="fixture",
     )
     reconcile_collector_nodes()
+    # TAP 0.6.0: a not-configurable collector runs only against its seeded configuration
+    # (req-tap-cares-runconfig-selection-2), written here as the plugin's seed would be.
+    seed_test_configurations()
     collector = Collector.objects.get(collector_registry="github_core:github_core")
     assert isinstance(collector, Collector)
     return collector
