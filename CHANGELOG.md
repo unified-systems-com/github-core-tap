@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.1](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.0...v0.15.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* allow computing_core 0.13 ([f443d97](https://github.com/unified-systems-com/github-core-tap/commit/f443d97c70c2fe09b5117498b45759033f1b29ff))
+* allow computing_core 0.13 ([768e511](https://github.com/unified-systems-com/github-core-tap/commit/768e5111c5fede2dd3afc180762a5ae0840d4f4a))
+
 ## [0.15.0](https://github.com/unified-systems-com/github-core-tap/compare/v0.14.4...v0.15.0) (2026-11-29)
 
 
