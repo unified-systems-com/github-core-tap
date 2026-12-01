@@ -46,7 +46,7 @@ from tap_plugin.github_core.models.github_workflow import GithubWorkflow
 from tap_plugin.github_core.models.workflow_job import WorkflowJob
 
 from tap.pytest_harness import isolated_registry
-from tap_cares.models import CollectionJobStatus, Collector
+from tap_cares.models import Collector
 from tap_cares.registry import collector_registry
 from tap_cares.services import run_collection
 from tap_grid.models import Entity
@@ -79,7 +79,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, collector: Collector | None = None) ->
     monkeypatch.setattr(GithubGraphQLClient, "fetch_pull_request_layer", lambda self, login: ({}, []))
     job = run_collection(collector)
     job.refresh_from_db()
-    assert job.status == CollectionJobStatus.SUCCESSFUL.value, job.summary
+    assert (job.status, job.conclusion) == ("complete", "complete"), job.report
     return collector
 
 

@@ -2,7 +2,14 @@
 
 Spec: plugins/github_core/specs/spec-github-core-v0.md
 (req-github-core-collector). Two-phase run: collection + enrichment, both
-through `CollectorBase.submit_grift`.
+through the run context's `submit_grift`.
+
+It reports only through the run context core hands `run(self, ctx)`
+(req-tap-cares-run-report). The context is bound to `self._ctx` for the run, beside the rest of
+this collector's run-scoped state, so the many helpers below report without threading it through
+every signature; core still reads only the context, never the instance. Each repository in scope is
+one declared scope (`repository:<owner/name>`): it ends `failed` (reason `collection_failed`) when
+its walk raised an API error, and `complete` once the collection batch carrying it has landed.
 """
 
 from __future__ import annotations
@@ -12,7 +19,7 @@ import fnmatch
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Any, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 from urllib.parse import quote
 from uuid import UUID
 
@@ -37,6 +44,7 @@ from tap_cares.collectors import (
     check_pass,
 )
 from tap_cares.collectors.base import CollectorBase
+from tap_cares.run_report import Scope
 from tap_cares.exceptions import (
     SecretError,
     SecretNotFoundError,
@@ -44,6 +52,9 @@ from tap_cares.exceptions import (
 )
 
 from .github_call import RunBudget, Seam
+
+if TYPE_CHECKING:
+    from tap_cares.run_context import CollectionContext
 from .api_client import GithubAPIError, GithubClient
 from .app_jwt import GithubAppAuthError
 from .auth import PREFER_APP, PREFER_PAT, GithubAuth
@@ -900,29 +911,29 @@ class GithubCollector(CollectorBase):
         )
 
     def _abort(self, site: str, code: str, message: str) -> None:
-        self.record_error(site, code, message)
+        self._ctx.report.error(site, code, message)
         raise GithubCollectorError(message)
 
     class _SeamRecorder:
-        """Adapts the seam's records onto the collector's accumulator with one site token per code."""
+        """Adapts the seam's records onto the run report with one site token per code."""
 
         def __init__(self, collector: "GithubCollector") -> None:
             self._c = collector
             self.degraded = 0
 
         def info(self, code: str, message: str, data: dict[str, Any]) -> None:
-            self._c.record_info(_SEAM_SITES.get(code, "6a92"), code, message, message_data=data)
+            self._c._ctx.report.info(_SEAM_SITES.get(code, "6a92"), code, message, message_data=data)
 
         def warn(self, code: str, message: str, data: dict[str, Any]) -> None:
             if code == "LAYER_DEGRADED":
                 self.degraded += 1
-            self._c.record_warn(_SEAM_SITES.get(code, "0002"), code, message, message_data=data)
+            self._c._ctx.report.warn(_SEAM_SITES.get(code, "0002"), code, message, message_data=data)
 
     def _open_seam(self) -> Seam:
         """One budget and one recorder for the whole run (req-github-core-reliability-budget)."""
         self._seam_recorder = self._SeamRecorder(self)
         self._seam = Seam(budget=RunBudget(), recorder=self._seam_recorder)
-        self.record_info(_SEAM_SITES["RUN_BUDGET"], "RUN_BUDGET", "Run ceilings.", message_data=self._seam.budget.report())
+        self._ctx.report.info(_SEAM_SITES["RUN_BUDGET"], "RUN_BUDGET", "Run ceilings.", message_data=self._seam.budget.report())
         return self._seam
 
     def _close_seam(self) -> str:
@@ -932,21 +943,23 @@ class GithubCollector(CollectorBase):
             return ""
         report = seam.budget.report()
         report["degraded_surfaces"] = self._seam_recorder.degraded
-        self.record_info(_SEAM_SITES["RUN_BUDGET"], "RUN_BUDGET", "Run ceilings spent.", message_data=report)
+        self._ctx.report.info(_SEAM_SITES["RUN_BUDGET"], "RUN_BUDGET", "Run ceilings spent.", message_data=report)
         retries, degraded = report["retries_used"], report["degraded_surfaces"]
         if not retries and not degraded:
             return ""
         return f"; {retries} retr{'y' if retries == 1 else 'ies'}, {degraded} surface{'s' if degraded != 1 else ''} degraded"
 
-    def submit_grift(self, document: dict[str, Any], **kwargs: Any) -> Any:
-        """Stamp core's format "1" header on the finished document, then import it as every collector does.
+    def _submit(self, document: dict[str, Any], **kwargs: Any) -> Any:
+        """Stamp core's format "1" header on the finished document, then import it through the run context.
 
         `assemble_batch` leaves the header empty because it reads the grid (see `batch.with_header`).
         """
-        return super().submit_grift(with_header(document), **kwargs)
+        return self._ctx.submit_grift(with_header(document), **kwargs)
 
-    def run(self) -> None:
-        self.record_info(
+    def run(self, ctx: CollectionContext) -> None:
+        #: Core's run context (req-tap-cares-run-report): every report this run makes goes through it.
+        self._ctx = ctx
+        self._ctx.report.info(
             _SITE_RUN_STARTED, "RUN_STARTED", "GitHub Core collection started."
         )
         #: When this run's scope was established — the start of the run, before anything is
@@ -1002,7 +1015,7 @@ class GithubCollector(CollectorBase):
                 "GITHUB_APP_AUTH_FAILED",
                 f"App credential unusable: {exc}",
             )
-        self.record_info(
+        self._ctx.report.info(
             _SITE_AUTH_MODE,
             "AUTH_MODE",
             "Credentials: "
@@ -1151,6 +1164,12 @@ class GithubCollector(CollectorBase):
                 f"scope enumeration failed: {exc}",
             )
         listing_last = datetime.now(UTC)
+        # Each repository in scope is one unit of work (req-tap-cares-run-conclusion); a scope that
+        # resolved no repository says so explicitly.
+        if repos:
+            ctx.report.declare_scopes([Scope("repository", full_name) for full_name in dict.fromkeys(repos)])
+        else:
+            ctx.report.declare_no_scopes()
 
         # --- manifests (load-time JSON Schema validation; errors abort) ---
         load_collection_manifest()  # validates; engine is procedural in v0
@@ -1225,14 +1244,17 @@ class GithubCollector(CollectorBase):
                     f"collection_failed: {full_name} failed after this listing was read (HTTP {exc.status}); "
                     "its children did not all reach processing",
                 )
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_REPO_FAILED,
                     f"REPO_FAILED_{exc.status}",
                     f"Skipped {full_name}: {exc}",
                     message_data={"repo": full_name, "status": exc.status},
                 )
+                ctx.report.scope_done(
+                    Scope("repository", full_name), "failed", reason="collection_failed", message=f"HTTP {exc.status}"
+                )
                 continue
-            self.record_info(_SITE_REPO_DONE, "REPO_DONE", f"Collected {full_name}")
+            self._ctx.report.info(_SITE_REPO_DONE, "REPO_DONE", f"Collected {full_name}")
 
         # --- packages: an ACCOUNT surface, collected once after the walk so every repository's
         # runs are indexed before a registry version looks for the run that built it.
@@ -1295,7 +1317,7 @@ class GithubCollector(CollectorBase):
             # Load-bearing for tombstoning (req-github-core-org-scope-3, tap#140): the scope was
             # completely ENUMERATED but not completely COLLECTED, so absence within this run is
             # not evidence of deletion. Anything inferring removal must read this first.
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_COLLECTION_PARTIAL,
                 "COLLECTION_PARTIAL",
                 f"Collected {len(repos) - len(failed)} of {len(repos)} repo(s); "
@@ -1332,7 +1354,7 @@ class GithubCollector(CollectorBase):
             edges, {k for k in (envelope_key(n) for n in nodes) if k is not None}
         )
         if dropped:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_EDGE_DROPPED,
                 "EDGES_DROPPED_DANGLING",
                 f"Dropped {len(dropped)} edge(s) whose endpoint was not collected — most often a run "
@@ -1343,7 +1365,7 @@ class GithubCollector(CollectorBase):
                 },
             )
         if node_dupes or edge_dupes:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_ENVELOPE_COLLAPSED,
                 "ENVELOPES_COLLAPSED",
                 f"Collapsed {node_dupes} repeated node envelope(s) and {edge_dupes} edge envelope(s) "
@@ -1378,7 +1400,7 @@ class GithubCollector(CollectorBase):
         # walked no listing at all says so (a statement with zero surfaces, not no statement).
         collection_batch_id = str(github_batch["batches"][0]["batch_entity"]["entity_id"])
         listings = self._listing_state()["listings"]
-        result = self.submit_grift(github_batch)
+        result = self._submit(github_batch)
         # A SURFACE LEAVES THE BATCH (Issue# 162). The completeness statement is recorded on the
         # RUN, not inside the document, and candidate derivation resolves its `subject` as a grid
         # entity id (`tap_grid/candidates.py::_resolve_parent`). A ref is batch-local and means
@@ -1387,19 +1409,23 @@ class GithubCollector(CollectorBase):
         # the ref and derivation says `subject_unresolved`: a visible skip, not a silent loss.
         for listing in listings:
             subject = self._assigned_id(result, listing["subject"])
-            self.record_surface(
+            self._ctx.record_surface(
                 **{**listing, "subject": str(subject or listing["subject"])},
                 applied_batches=[collection_batch_id],
             )
         if not listings:
-            self.declare_no_surfaces()
-        self.record_info(
+            self._ctx.declare_no_surfaces()
+        # The collection batch carrying every repository that walked cleanly has landed.
+        for full_name in dict.fromkeys(repos):
+            if full_name not in failed:
+                ctx.report.scope_done(Scope("repository", full_name), "complete")
+        self._ctx.report.info(
             _SITE_BATCH_SUBMITTED,
             "COLLECTION_BATCH_SUBMITTED",
             f"Submitted collection batch with {len(nodes)} node(s) + {len(edges)} edge(s).",
         )
         usage = self._usage_tally()
-        self.record_info(
+        self._ctx.report.info(
             _SITE_ACTIONS_USED,
             "ACTIONS_USED",
             f"{len(usage['actions'])} distinct action(s) across {usage['edges']} job usage(s); "
@@ -1422,7 +1448,7 @@ class GithubCollector(CollectorBase):
             },
         )
         if self._action_ref_state()["skipped"]:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_ACTION_REF_BUDGET,
                 "ACTION_REF_BUDGET_EXHAUSTED",
                 f"{self._action_ref_state()['skipped']} distinct action ref(s) were not looked up: the per-run "
@@ -1448,10 +1474,10 @@ class GithubCollector(CollectorBase):
                 nodes=[],
                 edges=enrichment.edge_envelopes,
             )
-            self.submit_grift(enrichment_batch)
+            self._submit(enrichment_batch)
         self._record_enrichment_summary(enrichment)
 
-        self.summary = (
+        ctx.report.set_summary(
             f"Collected {len(repos)} repo(s): {len(nodes)} node(s), "
             f"{len(edges)} spine edge(s), "
             f"{len(enrichment.edge_envelopes)} link edge(s)." + self._close_seam()
@@ -1468,7 +1494,7 @@ class GithubCollector(CollectorBase):
         )
         repos, notes = gql.fetch_config_layer(owner)
         config = {str(r["nameWithOwner"]): r for r in repos if r.get("nameWithOwner")}
-        self.record_info(
+        self._ctx.report.info(
             _SITE_GRAPHQL_CONFIG,
             "GRAPHQL_CONFIG_FETCHED",
             f"Config layer for {owner}: {len(config)} repo(s), "
@@ -1483,7 +1509,7 @@ class GithubCollector(CollectorBase):
         for note in notes:
             # A field the credential could not read. Surfaced, never swallowed: a silently missing
             # ruleset list is indistinguishable from an account that has no rulesets.
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_GRAPHQL_DEGRADED,
                 "GRAPHQL_FIELD_DEGRADED",
                 f"Config layer partially unreadable — {note}",
@@ -1505,7 +1531,7 @@ class GithubCollector(CollectorBase):
         try:
             by_repo, notes = gql.fetch_pull_request_layer(owner)
         except GithubGraphQLError as exc:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_GRAPHQL_PULLS_FAILED,
                 "GRAPHQL_PULLS_FAILED",
                 f"Pull-request layer for {owner} failed — pull requests NOT observed for any repository, "
@@ -1519,7 +1545,7 @@ class GithubCollector(CollectorBase):
                 continue  # degraded and pruned: absence stays absence
             self._config.setdefault(full_name, {})["pullRequests"] = node["pullRequests"]
             merged += 1
-        self.record_info(
+        self._ctx.report.info(
             _SITE_GRAPHQL_PULLS,
             "GRAPHQL_PULLS_FETCHED",
             f"Pull-request layer for {owner}: {merged} of {len(by_repo)} repo(s) answered, "
@@ -1527,7 +1553,7 @@ class GithubCollector(CollectorBase):
             message_data={"repos": len(by_repo), "answered": merged, "cost": gql.last_cost, "remaining": gql.last_remaining},
         )
         for note in notes:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_GRAPHQL_DEGRADED,
                 "GRAPHQL_FIELD_DEGRADED",
                 f"Pull-request layer partially unreadable — {note}",
@@ -1741,7 +1767,7 @@ class GithubCollector(CollectorBase):
                     )
                 if exc.status == 403:
                     unreadable.append({"repo": full_name, "status": exc.status})
-                    self.record_warn(
+                    self._ctx.report.warn(
                         _SITE_SCOPE_REPO_UNREADABLE,
                         f"SCOPE_REPO_UNREADABLE_{exc.status}",
                         f"Configured repository {full_name} exists but this credential cannot read "
@@ -1751,7 +1777,7 @@ class GithubCollector(CollectorBase):
                     )
                     continue
                 unresolved.append({"repo": full_name, "status": exc.status})
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_SCOPE_REPO_UNREADABLE,
                     f"SCOPE_REPO_UNRESOLVED_{exc.status}",
                     f"Configured repository {full_name} could not be resolved ({exc.status}: not "
@@ -1760,7 +1786,7 @@ class GithubCollector(CollectorBase):
                     message_data={"repo": full_name, "status": exc.status},
                 )
         complete = not unresolved
-        self.record_info(
+        self._ctx.report.info(
             _SITE_SCOPE_RESOLVED,
             "SCOPE_RESOLVED",
             f"Resolved {len(explicit)} configured repositor{'y' if len(explicit) == 1 else 'ies'}"
@@ -1792,7 +1818,7 @@ class GithubCollector(CollectorBase):
             repos = [name for name in enumerated if name in wanted]
             unmatched = sorted(wanted - set(enumerated))
             if unmatched:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_FILTER_UNMATCHED,
                     "SCOPE_FILTER_UNMATCHED",
                     f"{len(unmatched)} filtered repo(s) not found under {owner}: {', '.join(unmatched)}",
@@ -1804,7 +1830,7 @@ class GithubCollector(CollectorBase):
             "enumerated": len(enumerated),
             "collecting": len(repos),
         }
-        self.record_info(
+        self._ctx.report.info(
             _SITE_SCOPE_ENUMERATED,
             "SCOPE_ENUMERATED",
             f"Enumerated {len(enumerated)} repo(s) under {account_kind} {owner}"
@@ -1965,7 +1991,7 @@ class GithubCollector(CollectorBase):
                 )
             )
         else:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_NO_STABLE_REPO_ID,
                 "NO_STABLE_REPOSITORY_ID",
                 f"{full_name}: the repository payload carried no `id`, so no neutral git_core repository, "
@@ -2194,7 +2220,7 @@ class GithubCollector(CollectorBase):
             )
             # Local-action surfacing per req-github-core-workflow-parse-3.
             for ref in parsed_config.get("local_action_refs") or []:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_LOCAL_ACTION_DEFERRED,
                     "LOCAL_ACTION_DEFERRED",
                     f"{full_name} workflow {wf.get('path', '')}: local/composite "
@@ -2233,7 +2259,7 @@ class GithubCollector(CollectorBase):
             )
         except GithubAPIError as exc:
             if exc.status == 403:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_RUNNER_DEGRADED,
                     "RUNNER_CONFIG_FORBIDDEN",
                     f"Runner config inaccessible for {full_name}: {exc.body[:120]}",
@@ -2628,7 +2654,7 @@ class GithubCollector(CollectorBase):
                 edges,
             )
         for ref_type, missing in sorted(truncated.items()):
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_REFS_TRUNCATED,
                 "REFS_TRUNCATED",
                 f"{full_name}: {missing} {ref_type}(s) beyond the page cap were not collected. "
@@ -2793,7 +2819,7 @@ class GithubCollector(CollectorBase):
         parsed = GithubGraphQLClient.pull_requests(gql)
         if parsed is None:
             node["pull_requests_observability"] = _UNOBSERVABLE
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_PULL_REQUESTS_UNOBSERVABLE,
                 "PULL_REQUESTS_UNOBSERVABLE",
                 f"{full_name}: the config-layer query did not answer the pullRequests field — pull "
@@ -2886,7 +2912,7 @@ class GithubCollector(CollectorBase):
                     )
                 )
         if missing:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_PULL_REQUESTS_TRUNCATED,
                 "PULL_REQUESTS_TRUNCATED",
                 f"{full_name}: {missing} pull request(s) beyond the most-recently-updated window were "
@@ -2894,7 +2920,7 @@ class GithubCollector(CollectorBase):
                 message_data={"repo": full_name, "missing": missing, "collected": len(pulls)},
             )
         if checks_unobservable:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_PULL_REQUEST_CHECKS_UNOBSERVABLE,
                 "PULL_REQUEST_CHECKS_UNOBSERVABLE",
                 f"{full_name}: the check rollup could not be read for {checks_unobservable} pull request(s) — "
@@ -2903,7 +2929,7 @@ class GithubCollector(CollectorBase):
                 message_data={"repo": full_name, "pull_requests": checks_unobservable},
             )
         if lists_truncated_count:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_PULL_REQUEST_LISTS_TRUNCATED,
                 "PULL_REQUEST_LISTS_TRUNCATED",
                 f"{full_name}: {lists_truncated_count} pull request(s) carry more labels, review requests or "
@@ -2912,14 +2938,14 @@ class GithubCollector(CollectorBase):
                 message_data={"repo": full_name, "pull_requests": lists_truncated_count},
             )
         if checks_truncated:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_PULL_REQUEST_CHECKS_TRUNCATED,
                 "PULL_REQUEST_CHECKS_TRUNCATED",
                 f"{full_name}: {checks_truncated} pull request(s) carry more checks than the page returned; "
                 f"their `checks` list is incomplete and says so in `configuration.checks_truncated`.",
                 message_data={"repo": full_name, "pull_requests": checks_truncated},
             )
-        self.record_info(
+        self._ctx.report.info(
             _SITE_PULL_REQUESTS_COLLECTED,
             "PULL_REQUESTS_COLLECTED",
             f"{full_name}: {len(pulls)} of {len(pulls) + missing} pull request(s) collected "
@@ -3106,7 +3132,7 @@ class GithubCollector(CollectorBase):
                 ruleset_dims,
             )
             if observability["state"] == "unobservable":
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_RULESET_BYPASS_UNOBSERVABLE,
                     "RULESET_BYPASS_UNOBSERVABLE",
                     f"{full_name}: ruleset {ruleset['name']!r} — the bypass list is unreadable. An "
@@ -3340,7 +3366,7 @@ class GithubCollector(CollectorBase):
                 )
             )
         if observability["unmodelled"]:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_BYPASS_ACTOR_UNMODELLED,
                 "BYPASS_ACTOR_UNMODELLED",
                 f"Ruleset {ruleset['name']!r}: {len(observability['unmodelled'])} bypass actor(s) "
@@ -3373,7 +3399,7 @@ class GithubCollector(CollectorBase):
         except GithubAPIError as exc:
             if self._pat_client is not None:
                 self._pat_ruleset_status = f"refused ({exc.status})"
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_RULESET_DETAIL_DEGRADED,
                 f"RULESET_DETAIL_{exc.status}",
                 f"{full_name}: ruleset {rid} detail unreadable ({exc.status}); rule parameters "
@@ -3483,7 +3509,7 @@ class GithubCollector(CollectorBase):
             reasons=env_reasons,
         )
         if refused:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_ENVIRONMENT_DETAIL_UNOBSERVABLE,
                 "ENVIRONMENT_DETAIL_UNOBSERVABLE",
                 f"{len(refused)} environment(s) on {full_name} refused the REST detail "
@@ -3811,7 +3837,7 @@ class GithubCollector(CollectorBase):
         branch_sha = refs.get(f"refs/heads/{declared_ref}")
         if branch_sha is not None:
             return PIN_BRANCH, branch_sha, "in_scope"
-        self.record_warn(
+        self._ctx.report.warn(
             _SITE_ACTION_REF_NOT_FOUND,
             "ACTION_REF_NOT_FOUND",
             f"{full_name} uses {repository_full_name}@{declared_ref}, whose repository is in scope "
@@ -3986,7 +4012,7 @@ class GithubCollector(CollectorBase):
                 verdict == "resolved" and bool(pending["secrets_inherit"])
             )
         if state["pending_calls"]:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_WORKFLOW_CALLS,
                 "WORKFLOW_CALLS",
                 f"{len(state['pending_calls'])} reusable-workflow call(s): {counts['resolved']} resolved to a workflow on "
@@ -4013,7 +4039,7 @@ class GithubCollector(CollectorBase):
         if target is None:
             if callee_repo not in state["collected_repos"]:
                 return "out_of_scope"
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_WORKFLOW_CALL_UNRESOLVED,
                 "WORKFLOW_CALL_UNRESOLVED",
                 f"{pending['caller']} calls {callee_repo}/{call['path']}, whose repository is in scope but "
@@ -4083,7 +4109,7 @@ class GithubCollector(CollectorBase):
                 "unresolved": unresolved,
             }
         if state["pending_triggers"]:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_WORKFLOW_TRIGGERS,
                 "WORKFLOW_TRIGGERS",
                 f"{len(state['pending_triggers'])} workflow(s) declare `workflow_run`; {emitted} trigger edge(s) "
@@ -4126,7 +4152,7 @@ class GithubCollector(CollectorBase):
                 )
                 emitted += 1
         if unresolved:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_WORKFLOW_TRIGGER_UNRESOLVED,
                 "WORKFLOW_TRIGGER_UNRESOLVED",
                 f"{pending['repo']}: `workflow_run` names {unresolved!r}, which match no workflow in the "
@@ -4248,7 +4274,7 @@ class GithubCollector(CollectorBase):
             if not producers:
                 unproduced.append(f"{owner}#{context}")
         for gap in state["checks_unobservable"]:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_REQUIRED_CHECKS_UNOBSERVABLE,
                 "REQUIRED_CHECKS_UNOBSERVABLE",
                 f"{gap['owner']}: ruleset {gap['ruleset']!r} requires status checks, but WHICH is not observable — "
@@ -4257,7 +4283,7 @@ class GithubCollector(CollectorBase):
                 message_data=gap,
             )
         if state["required_checks"] or state["checks_unobservable"]:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_STATUS_CHECKS,
                 "STATUS_CHECKS",
                 f"{len(state['required_checks'])} required check context(s), {produced} producer edge(s) from "
@@ -4362,7 +4388,7 @@ class GithubCollector(CollectorBase):
         ) or not _SAFE_REF_RE.match(declared_ref):
             # Not a shape GitHub itself would accept in `uses:`; it does not exist as written, and it
             # never becomes a request path.
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_ACTION_REF_MALFORMED,
                 "ACTION_REF_MALFORMED",
                 f"{repository_full_name}@{declared_ref}: not an `owner/repo` plus git refname; no lookup made.",
@@ -4382,7 +4408,7 @@ class GithubCollector(CollectorBase):
             except GithubAPIError as exc:
                 if exc.status == 404:
                     continue
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_ACTION_REF_UNOBSERVABLE,
                     f"ACTION_REF_UNOBSERVABLE_{exc.status}",
                     f"{repository_full_name}@{declared_ref}: ref lookup refused or failed ({exc.status}); the pin "
@@ -4403,7 +4429,7 @@ class GithubCollector(CollectorBase):
                 if commit is None:
                     # The tag exists but its commit could not be established: say so. A tag OBJECT's
                     # SHA is not what a runner checks out, and must not be recorded as if it were.
-                    self.record_warn(
+                    self._ctx.report.warn(
                         _SITE_ACTION_REF_UNOBSERVABLE,
                         "ACTION_REF_UNOBSERVABLE_PEEL",
                         f"{repository_full_name}@{declared_ref}: the tag is annotated and its commit could not be "
@@ -4500,7 +4526,7 @@ class GithubCollector(CollectorBase):
             if exc.status in (403, 404):
                 # Refused is not empty. Landing nothing here would say "no one bypassed anything",
                 # which is the most reassuring reading of a permission failure.
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_RULE_SUITE_DEGRADED,
                     f"RULE_SUITES_UNREADABLE_{exc.status}",
                     f"Rule suites inaccessible for {full_name} — bypass events NOT observed, "
@@ -4602,7 +4628,7 @@ class GithubCollector(CollectorBase):
                     )
                 )
         if suites:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_RULE_SUITE_FOUND,
                 "RULE_SUITES_BYPASS",
                 f"{len(suites)} bypass event(s) on {full_name} in the last {_RULE_SUITE_WINDOW}.",
@@ -4709,7 +4735,7 @@ class GithubCollector(CollectorBase):
         repo_envelope["node"]["code_scanning_observability"] = state
         notes = [n for n in (alerts_note, analyses_note) if n]
         if state == _UNOBSERVABLE:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_CODE_SCANNING_UNOBSERVABLE,
                 "CODE_SCANNING_UNOBSERVABLE",
                 f"code scanning NOT observed for {full_name}, which is not the same as no findings: "
@@ -4722,7 +4748,7 @@ class GithubCollector(CollectorBase):
                 },
             )
         elif state == _NOT_ENABLED:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_CODE_SCANNING_NOT_ENABLED,
                 "CODE_SCANNING_NOT_ENABLED",
                 f"{full_name}: GitHub reports code scanning is not enabled for this repository "
@@ -4818,7 +4844,7 @@ class GithubCollector(CollectorBase):
             analyses_by_tool[fields["tool_name"]] = analyses_by_tool.get(fields["tool_name"], 0) + 1
 
         if alerts_state == _OBSERVED and not alerts_complete:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_CODE_SCANNING_ALERTS_TRUNCATED,
                 "CODE_SCANNING_ALERTS_TRUNCATED",
                 f"{full_name}: the alert walk stopped at the page cap with {len(alerts)} collected and "
@@ -4827,7 +4853,7 @@ class GithubCollector(CollectorBase):
                 message_data={"repo": full_name, "collected": len(alerts)},
             )
         if analyses_state == _OBSERVED and not analyses_complete:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_CODE_SCANNING_ANALYSES_TRUNCATED,
                 "CODE_SCANNING_ANALYSES_TRUNCATED",
                 f"{full_name}: collected the {len(analyses)} most recent analyses; more exist. Absence of "
@@ -4835,7 +4861,7 @@ class GithubCollector(CollectorBase):
                 message_data={"repo": full_name, "collected": len(analyses)},
             )
         if state == _OBSERVED:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_CODE_SCANNING_COLLECTED,
                 "CODE_SCANNING_COLLECTED",
                 f"{full_name}: {len(alerts)} code-scanning alert(s)"
@@ -5065,14 +5091,14 @@ class GithubCollector(CollectorBase):
             _UNOBSERVABLE if (partial or unreadable) else state
         )
         if state == _UNOBSERVABLE:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_DEPENDABOT_UNOBSERVABLE,
                 "DEPENDABOT_UNOBSERVABLE",
                 f"Dependabot alerts NOT observed for {full_name}, which is not the same as no findings: {note}",
                 message_data={"repo": full_name, "note": note},
             )
         elif state == _NOT_ENABLED:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_DEPENDABOT_NOT_ENABLED,
                 "DEPENDABOT_NOT_ENABLED",
                 f"{full_name}: GitHub reports Dependabot alerts are disabled for this repository ({note}). "
@@ -5142,7 +5168,7 @@ class GithubCollector(CollectorBase):
             by_ecosystem[detail["ecosystem"]] = by_ecosystem.get(detail["ecosystem"], 0) + 1
 
         if unreadable:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_DEPENDABOT_UNREADABLE,
                 "DEPENDABOT_UNREADABLE",
                 f"{full_name}: {unreadable} Dependabot alert(s) came back with no number and could not be "
@@ -5151,7 +5177,7 @@ class GithubCollector(CollectorBase):
                 message_data={"repo": full_name, "unreadable": unreadable},
             )
         if partial:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_DEPENDABOT_TRUNCATED,
                 "DEPENDABOT_TRUNCATED",
                 f"{full_name}: the Dependabot walk stopped at the page cap with {len(alerts)} collected and "
@@ -5160,7 +5186,7 @@ class GithubCollector(CollectorBase):
                 message_data={"repo": full_name, "collected": len(alerts)},
             )
         if state == _OBSERVED:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_DEPENDABOT_COLLECTED,
                 "DEPENDABOT_COLLECTED",
                 f"{full_name}: {len(alerts)} Dependabot alert(s)"
@@ -5442,7 +5468,7 @@ class GithubCollector(CollectorBase):
         was not fully read, and a caller must not conclude anything from a name's absence.
         """
         if owner is None:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_ORG_SECRETS_SKIPPED,
                 "ORG_SECRETS_SKIPPED",
                 "Organisation secrets are an account surface; a repos-only scope names no "
@@ -5511,7 +5537,7 @@ class GithubCollector(CollectorBase):
         if visibility != "selected":
             # A policy GitHub has not documented to us. Say so rather than guess a default;
             # guessing `all` here would be the reassuring direction.
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_ORG_SECRETS_DEGRADED,
                 "ORG_SECRET_VISIBILITY_UNKNOWN",
                 f"Organisation secret {name} reports visibility {visibility!r}, which this "
@@ -5526,7 +5552,7 @@ class GithubCollector(CollectorBase):
                 item_path="repositories",
             )
         except GithubAPIError as exc:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_ORG_SECRETS_DEGRADED,
                 f"ORG_SECRET_REPOS_UNREADABLE_{exc.status}",
                 f"Selected-repository list for organisation secret {name} unreadable "
@@ -5536,7 +5562,7 @@ class GithubCollector(CollectorBase):
             )
             return OrgSecretReach("unknown", frozenset())
         if not client.last_walk_complete:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_SECRET_SCOPE_INCOMPLETE,
                 "ORG_SECRET_REPOS_INCOMPLETE",
                 f"Selected-repository list for organisation secret {name} stopped at the page "
@@ -5585,10 +5611,10 @@ class GithubCollector(CollectorBase):
             rows = client.get_paginated(path, params={"per_page": "100"}, item_path="secrets")
         except GithubAPIError as exc:
             if exc.status in absent_statuses:
-                self.record_info(absent_site or site, absent_code or code, absent_message or message)
+                self._ctx.report.info(absent_site or site, absent_code or code, absent_message or message)
                 return SecretListing([], False)
             if exc.status in (401, 403, 404):
-                self.record_warn(
+                self._ctx.report.warn(
                     site,
                     f"{code}_{exc.status}",
                     f"{message}: {exc.body[:120]}",
@@ -5598,7 +5624,7 @@ class GithubCollector(CollectorBase):
             raise
         complete = bool(client.last_walk_complete)
         if not complete:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_SECRET_SCOPE_INCOMPLETE,
                 "SECRET_LISTING_INCOMPLETE",
                 f"Secret listing for {path} stopped before the end of the Link chain; the names "
@@ -5691,7 +5717,7 @@ class GithubCollector(CollectorBase):
             )
         except GithubAPIError as exc:
             if exc.status in (403, 404):
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_CACHE_DEGRADED,
                     f"CACHES_UNREADABLE_{exc.status}",
                     f"Cache list inaccessible for {full_name}: {exc.body[:120]}",
@@ -5733,7 +5759,7 @@ class GithubCollector(CollectorBase):
                     self._edge("SCOPED_TO_REF__github_core", cache_uuid, ref_uuid, dims)
                 )
         if total > len(entries):
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_CACHES_TRUNCATED,
                 "CACHES_TRUNCATED",
                 f"{full_name}: collected {len(entries)} of {total} cache entries (most recently "
@@ -5780,7 +5806,7 @@ class GithubCollector(CollectorBase):
                 else "a repos-only scope runs no config-layer query; releases are config-layer data"
             )
             notes["releases"] = reason
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_RELEASES_UNOBSERVABLE,
                 "RELEASES_UNOBSERVABLE",
                 f"Releases NOT observed for {full_name} — {reason}. This is not the same as none existing.",
@@ -5854,7 +5880,7 @@ class GithubCollector(CollectorBase):
                     )
                 )
         if missing > 0:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_RELEASES_TRUNCATED,
                 "RELEASES_TRUNCATED",
                 f"{full_name}: collected {len(releases)} of {len(releases) + missing} releases (newest "
@@ -5923,7 +5949,7 @@ class GithubCollector(CollectorBase):
         except GithubAPIError as exc:
             if exc.status in (403, 404):
                 notes["artifacts"] = f"the artifact listing answered {exc.status}"
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_ARTIFACTS_DEGRADED,
                     f"ARTIFACTS_UNREADABLE_{exc.status}",
                     f"Artifact list inaccessible for {full_name}: {exc.body[:120]}. An empty artifact set "
@@ -5957,7 +5983,7 @@ class GithubCollector(CollectorBase):
                     )
                 )
         if entries:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_ARTIFACTS_COLLECTED,
                 "ARTIFACTS_COLLECTED",
                 f"{full_name}: {len(entries)} artifact(s), {linked} linked to a run in this batch, "
@@ -5971,7 +5997,7 @@ class GithubCollector(CollectorBase):
                 },
             )
         if total > len(entries):
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_ARTIFACTS_TRUNCATED,
                 "ARTIFACTS_TRUNCATED",
                 f"{full_name}: collected {len(entries)} of {total} artifacts (newest first). Absence of an "
@@ -6055,7 +6081,7 @@ class GithubCollector(CollectorBase):
                     edges,
                 )
         if collected:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_PACKAGES_COLLECTED,
                 "PACKAGES_COLLECTED",
                 f"{collected} package(s) under {owner}.",
@@ -6070,7 +6096,7 @@ class GithubCollector(CollectorBase):
         )
         if not unobservable:
             return _OBSERVED, note
-        self.record_warn(
+        self._ctx.report.warn(
             _SITE_PACKAGES_UNOBSERVABLE,
             "PACKAGES_UNOBSERVABLE",
             f"Packages NOT observed for {owner} on {len(unobservable)} of {len(_PACKAGE_TYPES)} package "
@@ -6128,7 +6154,7 @@ class GithubCollector(CollectorBase):
                 if exc.status == 404 and scope == "orgs":
                     continue  # a user account: fall through to the user path
                 if exc.status in (400, 403, 404):
-                    self.record_warn(
+                    self._ctx.report.warn(
                         _SITE_PACKAGES_UNREADABLE,
                         f"PACKAGES_UNREADABLE_{exc.status}",
                         f"Package listing ({package_type}) refused for {owner}: {exc.status} {exc.body[:120]}",
@@ -6221,7 +6247,7 @@ class GithubCollector(CollectorBase):
             )
         except GithubAPIError as exc:
             if exc.status in (400, 403, 404):
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_PACKAGE_VERSIONS_DEGRADED,
                     f"PACKAGE_VERSIONS_UNREADABLE_{exc.status}",
                     f"Versions of {owner}/{name} ({package_type}) refused: {exc.status} {exc.body[:120]}",
@@ -6247,7 +6273,7 @@ class GithubCollector(CollectorBase):
                 edges,
             )
         if version_count is not None and int(version_count) > len(versions):
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_PACKAGE_VERSIONS_TRUNCATED,
                 "PACKAGE_VERSIONS_TRUNCATED",
                 f"{owner}/{name}: collected {len(versions)} of {version_count} versions (newest first). "
@@ -6405,7 +6431,7 @@ class GithubCollector(CollectorBase):
                 "total_count": None,
                 "complete": False,
             }
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_INSTALLATION_SELECTION,
                 "INSTALLATION_SELECTION",
                 f"Personal access token only ({token_kind}): repository selection is unknown — "
@@ -6439,7 +6465,7 @@ class GithubCollector(CollectorBase):
                 "complete": False,
                 "status": exc.status,
             }
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_INSTALLATION_SELECTION_UNREADABLE,
                 f"INSTALLATION_SELECTION_UNREADABLE_{exc.status}",
                 f"Cannot list this installation's repositories ({exc.status}); the selection is "
@@ -6462,7 +6488,7 @@ class GithubCollector(CollectorBase):
             "total_count": total,
             "complete": complete,
         }
-        self.record_info(
+        self._ctx.report.info(
             _SITE_INSTALLATION_SELECTION,
             "INSTALLATION_SELECTION",
             f"Installation reaches {len(ids)} repositor{'y' if len(ids) == 1 else 'ies'} "
@@ -6569,7 +6595,7 @@ class GithubCollector(CollectorBase):
         batch_dims = {"git.host": _PLATFORM_HOST}
         if owner is not None:
             batch_dims["github.owner"] = owner
-        result = self.submit_grift(
+        result = self._submit(
             assemble_batch(
                 batch_name=f"github_core collection scope: {owner or 'explicit repositories'}",
                 description=(
@@ -6588,7 +6614,7 @@ class GithubCollector(CollectorBase):
         # result is the one place to learn. A run whose batch did not import leaves this None,
         # and `_append_scope_installation_edge` already declines to guess on None.
         self._scope_uuid = self._assigned_id(result, scope_uuid)
-        self.record_info(
+        self._ctx.report.info(
             _SITE_COLLECTION_SCOPE,
             "COLLECTION_SCOPE_ESTABLISHED",
             f"Scope established for this run: credentials {', '.join(self._auth.held) or 'none'}; "
@@ -6650,7 +6676,7 @@ class GithubCollector(CollectorBase):
         a token means the surface was unreachable, not that no Apps are installed.
         """
         if not self._auth.has_app:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_INSTALLATIONS_UNREACHABLE,
                 "APP_INVENTORY_UNREACHABLE",
                 "No App credential in the envelope: the installed-App inventory is an App-only "
@@ -6669,7 +6695,7 @@ class GithubCollector(CollectorBase):
                     f"/orgs/{owner}/installations", item_path="installations"
                 )
             except GithubAPIError as exc:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_INSTALLATIONS_UNREACHABLE,
                     f"APP_INVENTORY_PARTIAL_{exc.status}",
                     f"Cannot list the Apps installed on {owner} ({exc.status}) — this credential "
@@ -6685,7 +6711,7 @@ class GithubCollector(CollectorBase):
                     "account" if scope == "account" and owner is None else "self_only"
                 )
             except GithubAppAuthError as exc:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_INSTALLATIONS_UNREACHABLE,
                     "APP_INVENTORY_FAILED",
                     f"Installed-App inventory unreadable: {exc}",
@@ -6771,7 +6797,7 @@ class GithubCollector(CollectorBase):
                         apps_dims,
                     )
                 )
-        self.record_info(
+        self._ctx.report.info(
             _SITE_INSTALLATIONS_COLLECTED,
             "APP_INVENTORY_COLLECTED",
             f"Collected {len(installations)} App installation(s)"
@@ -6810,7 +6836,7 @@ class GithubCollector(CollectorBase):
         `github_ruleset.bypass_observability`, applied here).
         """
         if owner is None:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_CUSTOM_PROPERTIES_SKIPPED,
                 "CUSTOM_PROPERTIES_SKIPPED",
                 "Custom properties are an account surface; a repos-only scope names no account, so "
@@ -6818,7 +6844,7 @@ class GithubCollector(CollectorBase):
             )
             return ""
         if self._account_type and self._account_type != "Organization":
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_CUSTOM_PROPERTIES_SKIPPED,
                 "CUSTOM_PROPERTIES_SKIPPED",
                 f"{owner} is a {self._account_type} account; custom properties exist only on "
@@ -6830,7 +6856,7 @@ class GithubCollector(CollectorBase):
             definitions = client.get_paginated(f"/orgs/{owner}/properties/schema")
         except GithubAPIError as exc:
             state = _UNOBSERVABLE
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_CUSTOM_PROPERTIES_UNOBSERVABLE,
                 f"CUSTOM_PROPERTIES_UNOBSERVABLE_{exc.status}",
                 f"Custom-property definitions for {owner} unreadable ({exc.status}) — every "
@@ -6844,7 +6870,7 @@ class GithubCollector(CollectorBase):
             rows = client.get_paginated(f"/orgs/{owner}/properties/values", params={"per_page": "100"})
         except GithubAPIError as exc:
             state = _UNOBSERVABLE
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_CUSTOM_PROPERTIES_VALUES_UNOBSERVABLE,
                 f"CUSTOM_PROPERTIES_VALUES_UNOBSERVABLE_{exc.status}",
                 f"Custom-property VALUES for {owner} unreadable ({exc.status}) while the "
@@ -6903,7 +6929,7 @@ class GithubCollector(CollectorBase):
         self._stamp_custom_properties(owner, state, values_by_repo)
         stamped = [name for name in self._repo_envelopes if name in values_by_repo]
         unset = sum(1 for name in stamped for value in values_by_repo[name].values() if value is None)
-        self.record_info(
+        self._ctx.report.info(
             _SITE_CUSTOM_PROPERTIES_COLLECTED,
             "CUSTOM_PROPERTIES_COLLECTED",
             f"{len(names)} custom property definition(s) under {owner}; values observed on "
@@ -6942,7 +6968,7 @@ class GithubCollector(CollectorBase):
             node["custom_properties_observability"] = _UNOBSERVABLE if values is None else state
             node["custom_properties"] = values or {}
         if unlisted:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_CUSTOM_PROPERTIES_REPOSITORY_UNLISTED,
                 "CUSTOM_PROPERTIES_REPOSITORY_UNLISTED",
                 f"{len(unlisted)} collected repositor{'y' if len(unlisted) == 1 else 'ies'} absent from "
@@ -6992,7 +7018,7 @@ class GithubCollector(CollectorBase):
                 "ENABLED_ON_REPOSITORY__github_core", app_uuid, repo_uuid, apps_dims
             )
         )
-        self.record_info(
+        self._ctx.report.info(
             _SITE_DEPENDABOT_APP,
             "GITHUB_APP_ENABLED",
             f"{app_meta['name']} app detected enabled on {full_name} "
@@ -7077,7 +7103,7 @@ class GithubCollector(CollectorBase):
         try:
             detail = client.get(f"/orgs/{login}")
         except GithubAPIError as exc:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_ORG_SETTINGS_UNOBSERVABLE,
                 f"ORG_SETTINGS_UNOBSERVABLE_{exc.status}",
                 f"Organization settings for {login} unreadable ({exc.status}) — 2FA requirement, "
@@ -7087,7 +7113,7 @@ class GithubCollector(CollectorBase):
             )
             return None, _UNOBSERVABLE
         if not any(key in detail for key in _ORG_SETTING_KEYS_POLICY):
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_ORG_SETTINGS_PUBLIC_ONLY,
                 "ORG_SETTINGS_PUBLIC_ONLY",
                 f"Organization settings for {login} answered without a single policy key: this "
@@ -7118,7 +7144,7 @@ class GithubCollector(CollectorBase):
         try:
             policy = client.get(f"/orgs/{owner}/actions/permissions")
         except GithubAPIError as exc:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_ACTIONS_POLICY_UNOBSERVABLE,
                 f"ACTIONS_POLICY_UNOBSERVABLE_{exc.status}",
                 f"The Actions policy for {owner} is unreadable ({exc.status}) — which repositories "
@@ -7139,7 +7165,7 @@ class GithubCollector(CollectorBase):
                     f"/orgs/{owner}/actions/permissions/selected-actions"
                 )
             except GithubAPIError as exc:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_ACTIONS_POLICY_UNOBSERVABLE,
                     f"ACTIONS_POLICY_SELECTED_UNOBSERVABLE_{exc.status}",
                     f"The Actions allow-list for {owner} is unreadable ({exc.status}) while the "
@@ -7154,7 +7180,7 @@ class GithubCollector(CollectorBase):
         try:
             return client.get(f"/repos/{full_name}")
         except GithubAPIError as exc:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_REPO_SETTINGS_UNOBSERVABLE,
                 f"REPO_SETTINGS_UNOBSERVABLE_{exc.status}",
                 f"Repository settings for {full_name} unreadable ({exc.status}) — forking, archive "
@@ -7262,7 +7288,7 @@ class GithubCollector(CollectorBase):
         # filter accepts ISO 8601 with comparison operators. We use `>` not
         # `>=` to avoid re-fetching the boundary run we already have.
         iso = max_ts.astimezone().strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.record_info(
+        self._ctx.report.info(
             _SITE_INCREMENTAL_WINDOW,
             "INCREMENTAL_WINDOW",
             f"{full_name}: incremental run fetch since {iso}.",
@@ -7299,7 +7325,7 @@ class GithubCollector(CollectorBase):
         )
         if not non_terminal_ids:
             return []
-        self.record_info(
+        self._ctx.report.info(
             _SITE_NON_TERMINAL_REFRESH,
             "NON_TERMINAL_REFRESH",
             f"{full_name}: refreshing {len(non_terminal_ids)} non-terminal run(s).",
@@ -7310,7 +7336,7 @@ class GithubCollector(CollectorBase):
                 payload = client.get(f"/repos/{full_name}/actions/runs/{rid}")
             except GithubAPIError as exc:
                 if exc.status == 404:
-                    self.record_warn(
+                    self._ctx.report.warn(
                         _SITE_RUN_NOT_FOUND,
                         "RUN_NOT_FOUND",
                         f"{full_name} run {rid}: single-run endpoint 404 "
@@ -7345,7 +7371,7 @@ class GithubCollector(CollectorBase):
             )
         except GithubAPIError as exc:
             if exc.status == 404:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_RUN_JOBS_MISSING,
                     "RUN_JOBS_MISSING",
                     f"{full_name} run {run_id_int} jobs endpoint returned 404 "
@@ -7365,7 +7391,7 @@ class GithubCollector(CollectorBase):
             payload = client.get(f"/repos/{full_name}/contents/{path}")
         except GithubAPIError as exc:
             if exc.status == 404:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_WORKFLOW_YAML_MISSING,
                     "WORKFLOW_YAML_MISSING",
                     f"{full_name} workflow file not found: {path}",
@@ -7382,7 +7408,7 @@ class GithubCollector(CollectorBase):
         multi = sum(1 for r in enrichment.resolutions if r.candidate_count > 1)
         near = len(enrichment.near_matches)
         skipped = len(enrichment.skipped_rules)
-        self.record_info(
+        self._ctx.report.info(
             _SITE_ENRICHMENT_SUMMARY,
             "ENRICHMENT_SUMMARY",
             f"Link resolution: {emitted} edge(s) emitted, "
@@ -7390,7 +7416,7 @@ class GithubCollector(CollectorBase):
             f"{near} near-match warning(s), {skipped} rule(s) skipped (target vocabulary not installed).",
         )
         for rule in enrichment.skipped_rules:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_LINK_RULE_SKIPPED,
                 "LINK_RULE_SKIPPED",
                 f"Link rule {rule.rule_name!r} skipped: type {rule.missing_entity_type!r} is not "
@@ -7403,7 +7429,7 @@ class GithubCollector(CollectorBase):
         # Multi-candidate failures are warnings per req-github-core-grid-links-3.
         for res in enrichment.resolutions:
             if res.candidate_count > 1:
-                self.record_warn(
+                self._ctx.report.warn(
                     "3812",
                     "LINK_AMBIGUOUS",
                     f"Rule {res.rule_name} on {res.source_entity_type}: value "
@@ -7413,7 +7439,7 @@ class GithubCollector(CollectorBase):
         # (GHES tenant URLs, typos, alternate audiences) so the operator can
         # investigate instead of silently missing the link.
         for nm in enrichment.near_matches:
-            self.record_warn(
+            self._ctx.report.warn(
                 "db00",
                 "LINK_NEAR_MATCH",
                 f"Rule {nm.rule_name}: no exact match for {nm.expected_value!r} on "

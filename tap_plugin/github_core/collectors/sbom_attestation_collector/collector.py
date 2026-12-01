@@ -10,7 +10,7 @@ default abort on rejection.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors import (
@@ -23,6 +23,7 @@ from tap_cares.collectors import (
 )
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.exceptions import SecretError
+from tap_cares.run_report import Scope
 
 from ..github_collector.api_client import GithubClient
 from ..github_collector.auth import GithubAuth
@@ -39,6 +40,12 @@ from .verifier import (
     SigstoreCoreVerifier,
     load_sigstore_core,
 )
+
+if TYPE_CHECKING:
+    from tap_cares.run_context import CollectionContext
+
+#: The one unit of work a run declares (req-tap-cares-run-conclusion): the attestations of the configured subjects.
+ATTESTATIONS_SCOPE = Scope("surface", "sbom-attestations")
 
 # Log site tokens for the recorder. Minted via scripts/log-site-id.
 _SITE_RUN_STARTED = "e6af"
@@ -146,19 +153,22 @@ class SbomAttestationCollector(CollectorBase):
             checks.append(check_pass("SIGSTORE_CORE_PRESENT", "sigstore_core DSSE verification is installed.", docs=_DOCS))
         return stop("SBOM attestation collector is ready.")
 
-    def submit_grift(self, document: dict[str, Any], **kwargs: Any) -> Any:
-        """Stamp core's format "1" header on the finished document, then import it as every collector does.
+    def _submit(self, document: dict[str, Any], **kwargs: Any) -> Any:
+        """Stamp core's format "1" header on the finished document, then import it through the run context.
 
         `sbom_vulnerability_grift` is Django-free and leaves the header empty; the header reads the grid.
         """
-        return super().submit_grift(with_header(document), **kwargs)
+        return self._ctx.submit_grift(with_header(document), **kwargs)
 
     def _abort(self, site: str, code: str, message: str) -> None:
-        self.record_error(site, code, message)
+        self._ctx.report.error(site, code, message)
         raise SbomAttestationError(message)
 
-    def run(self) -> None:
-        self.record_info(_SITE_RUN_STARTED, "RUN_STARTED", "SBOM attestation collection started.")
+    def run(self, ctx: CollectionContext) -> None:
+        #: Core's run context (req-tap-cares-run-report), bound for the run as the github collector binds it.
+        self._ctx = ctx
+        ctx.report.declare_scopes([ATTESTATIONS_SCOPE])
+        self._ctx.report.info(_SITE_RUN_STARTED, "RUN_STARTED", "SBOM attestation collection started.")
         try:
             config: SbomAttestationConfig = load_config(self._config_path())
             signers: tuple[TrustedSigner, ...] = load_trusted_signers(config.trusted_signers_path)
@@ -200,30 +210,34 @@ class SbomAttestationCollector(CollectorBase):
         self._report(result)
 
         if result.grift is None:
-            self.record_warn(
+            self._ctx.report.warn(
                 _SITE_NOTHING_TO_SUBMIT,
                 "NOTHING_TO_SUBMIT",
                 "No subject has a scanned current revision, so there are no findings to state or resolve.",
             )
-            self.summary = f"Verified {len(result.subjects)} subject(s); none carried vulnerabilities[]; nothing submitted."
+            ctx.report.set_summary(
+                f"Verified {len(result.subjects)} subject(s); none carried vulnerabilities[]; nothing submitted."
+            )
+            ctx.report.scope_done(ATTESTATIONS_SCOPE, "complete")
             return
-        self.submit_grift(result.grift.document)
+        self._submit(result.grift.document)
         counts = result.grift
-        self.record_info(
+        self._ctx.report.info(
             _SITE_SUBMITTED,
             "SBOM_BATCH_SUBMITTED",
             f"Submitted {counts.findings_open} open and {counts.findings_resolved} resolved finding(s), "
             f"{counts.vulnerabilities} vulnerabilit(ies), {counts.scanners} scanner(s).",
             message_data={"components": len(counts.components), "notes": list(counts.notes)},
         )
-        self.summary = (
+        ctx.report.set_summary(
             f"{len(result.subjects)} subject(s): {counts.findings_open} open, {counts.findings_resolved} resolved "
             f"finding(s), {counts.vulnerabilities} vulnerabilit(ies)."
         )
+        ctx.report.scope_done(ATTESTATIONS_SCOPE, "complete")
 
     def _report(self, result: PipelineResult) -> None:
         for s in result.subjects:
-            self.record_info(
+            self._ctx.report.info(
                 _SITE_SUBJECT,
                 "SUBJECT_VERIFIED",
                 f"{s.image}@{s.digest[:19]}: revision {s.current_version} ({s.status}) signed by {s.current_signer}; "
@@ -239,7 +253,7 @@ class SbomAttestationCollector(CollectorBase):
                 },
             )
             if s.unverified:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_UNVERIFIED,
                     "ATTESTATIONS_NOT_ON_TRUST_LIST",
                     f"{s.image}@{s.digest[:19]}: GitHub lists {s.listed} CycloneDX attestation(s) but {s.verified} verified "
@@ -247,7 +261,7 @@ class SbomAttestationCollector(CollectorBase):
                     message_data={"image": s.image, "digest": s.digest, "listed": s.listed, "verified": s.verified},
                 )
             if s.listed is None:
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_UNLISTED,
                     "ATTESTATION_LISTING_UNOBSERVED",
                     f"{s.image}@{s.digest[:19]}: GitHub's attestation listing could not be read, so attestations "
@@ -255,7 +269,7 @@ class SbomAttestationCollector(CollectorBase):
                     message_data={"image": s.image, "digest": s.digest, "notes": list(s.notes)},
                 )
             if s.status == "unscanned":
-                self.record_warn(
+                self._ctx.report.warn(
                     _SITE_UNSCANNED,
                     "CURRENT_REVISION_UNSCANNED",
                     f"{s.image}@{s.digest[:19]}: the newest verified revision ({s.current_version}) was never scanned; "

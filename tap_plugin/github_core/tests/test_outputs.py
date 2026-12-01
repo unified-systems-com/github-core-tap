@@ -31,6 +31,7 @@ from tap_plugin.github_core.collectors.github_collector.identity import (
     release_id,
     repository_id,
 )
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 from tap_grid.registry import get_model_class
 
@@ -103,8 +104,9 @@ def _collector(
     collector._repo_envelopes = {}
     collector.warns: list[tuple] = []  # type: ignore[attr-defined]
     collector.infos: list[tuple] = []  # type: ignore[attr-defined]
-    collector.record_warn = lambda *a, **k: collector.warns.append((a, k))  # type: ignore[method-assign,attr-defined]
-    collector.record_info = lambda *a, **k: collector.infos.append((a, k))  # type: ignore[method-assign,attr-defined]
+    collector._ctx = SpyContext()
+    collector._ctx.report.on_warn = lambda *a, **k: collector.warns.append((a, k))  # type: ignore[method-assign,attr-defined]
+    collector._ctx.report.on_info = lambda *a, **k: collector.infos.append((a, k))  # type: ignore[method-assign,attr-defined]
     return collector
 
 

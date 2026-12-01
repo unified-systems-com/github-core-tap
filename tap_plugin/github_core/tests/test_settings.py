@@ -17,6 +17,7 @@ from typing import Any
 import tap_plugin.github_core.models as github  # noqa: F401 — trigger model registration
 from tap_plugin.github_core.collectors.github_collector.api_client import GithubAPIError
 from tap_plugin.github_core.collectors.github_collector.collector import GithubCollector
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 from .envelopes import edge_to, envelope_key
 
@@ -54,8 +55,9 @@ def _collector(account_type: str = "Organization") -> GithubCollector:
     c._org_actions_policy = None
     c._org_actions_policy_state = ""
     c.records: list[tuple[str, str, str]] = []  # type: ignore[attr-defined]
-    c.record_warn = lambda site, code, message, **kw: c.records.append(("warn", code, message))  # type: ignore[method-assign]
-    c.record_info = lambda site, code, message, **kw: c.records.append(("info", code, message))  # type: ignore[method-assign]
+    c._ctx = SpyContext()
+    c._ctx.report.on_warn = lambda site, code, message, **kw: c.records.append(("warn", code, message))  # type: ignore[method-assign]
+    c._ctx.report.on_info = lambda site, code, message, **kw: c.records.append(("info", code, message))  # type: ignore[method-assign]
     return c
 
 

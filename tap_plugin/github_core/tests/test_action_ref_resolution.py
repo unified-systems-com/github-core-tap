@@ -20,6 +20,7 @@ from tap_plugin.github_core.collectors.github_collector.collector import (
 )
 from tap_plugin.github_core.collectors.github_collector.identity import workflow_job_id
 from tap_plugin.github_core.collectors.github_collector.parser import parse_workflow_yaml
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -57,8 +58,9 @@ def _collector() -> GithubCollector:
     c = GithubCollector.__new__(GithubCollector)
     c._config = {}
     c.records: list[tuple[str, str]] = []  # type: ignore[attr-defined]
-    c.record_warn = lambda site, code, message, **kw: c.records.append(("warn", code))  # type: ignore[method-assign]
-    c.record_info = lambda site, code, message, **kw: c.records.append(("info", code))  # type: ignore[method-assign]
+    c._ctx = SpyContext()
+    c._ctx.report.on_warn = lambda site, code, message, **kw: c.records.append(("warn", code))  # type: ignore[method-assign]
+    c._ctx.report.on_info = lambda site, code, message, **kw: c.records.append(("info", code))  # type: ignore[method-assign]
     return c
 
 

@@ -37,6 +37,7 @@ from tap_plugin.github_core.collectors.github_collector.identity import (
     code_scanning_finding_id,
     repository_id,
 )
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 from tap_grid.grift import grift_import
 from tap_grid.grift.upgrade import build_header
@@ -134,8 +135,9 @@ def _collect(
     edges: list[dict[str, Any]] = []
     warns: list[tuple[Any, ...]] = []
     infos: list[tuple[Any, ...]] = []
-    collector.record_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
-    collector.record_info = lambda *a, **k: infos.append((a, k))  # type: ignore[method-assign]
+    collector._ctx = SpyContext()
+    collector._ctx.report.on_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
+    collector._ctx.report.on_info = lambda *a, **k: infos.append((a, k))  # type: ignore[method-assign]
     envelope = _repo_envelope()
     collector._collect_code_scanning(client, _REPO, repository_id(_REPO), envelope, _DIMS, nodes, edges)
     return envelope["node"], nodes, edges, warns, infos

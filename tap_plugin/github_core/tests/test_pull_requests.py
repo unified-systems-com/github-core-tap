@@ -30,6 +30,7 @@ from tap_plugin.github_core.collectors.github_collector.identity import (
     repository_id,
 )
 from tap_plugin.github_core.models.pull_request import PullRequest
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 from tap_grid.services import create_node
 
@@ -67,8 +68,9 @@ def _collector(config: dict[str, Any] | None = None):
     collector._org_secret_reach = {}
     warns: list[tuple[Any, ...]] = []
     infos: list[tuple[Any, ...]] = []
-    collector.record_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
-    collector.record_info = lambda *a, **k: infos.append((a, k))  # type: ignore[method-assign]
+    collector._ctx = SpyContext()
+    collector._ctx.report.on_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
+    collector._ctx.report.on_info = lambda *a, **k: infos.append((a, k))  # type: ignore[method-assign]
     collector.warns = warns  # type: ignore[attr-defined]
     collector.infos = infos  # type: ignore[attr-defined]
     return collector

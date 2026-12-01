@@ -27,9 +27,9 @@ from tap_plugin.github_core.collectors.github_collector.identity import workflow
 from tap_plugin.github_core.models.github_account import GithubAccount
 from tap_plugin.github_core.models.github_repository import GithubRepository
 from tap_plugin.github_core.models.github_workflow import GithubWorkflow
+from tap_plugin.github_core.tests.run_context_support import report_context
 
 from tap.pytest_harness import isolated_registry
-from tap_cares.models import CollectionJobStatus
 from tap_cares.registry import collector_registry
 from tap_cares.services import LIFECYCLE_BATCH_SOURCE, run_collection
 from tap_grid.candidates import candidates_of
@@ -82,7 +82,7 @@ class TestOneRunAgainstTheFakeGithub:
 
         job = run_collection(register(GithubCollector))
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value, job.summary
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.report
 
         batch = _lifecycle_batch(job)
         statement = completeness_of(batch)
@@ -171,7 +171,12 @@ class TestAFailedRepositoryDoesNotLeaveAnAdmittedSurface:
 
         job = run_collection(register(GithubCollector))
         job.refresh_from_db()
-        assert job.status == CollectionJobStatus.SUCCESSFUL.value, job.summary
+        # One of two repositories failed: its scope ends failed, so the run concludes partial
+        # (req-tap-cares-run-conclusion) while its code finished.
+        assert (job.status, job.conclusion, job.conclusion_reason) == ("complete", "partial", "scope_partial"), job.report
+        scopes = {s["key"]: s for s in job.report["scopes"]}
+        assert scopes[REPO]["status"] == "complete"
+        assert (scopes[broken]["status"], scopes[broken]["reason"]) == ("failed", "collection_failed")
         statement = completeness_of(_lifecycle_batch(job))
         assert statement is not None
         by_key = {(s["relation"], s["subject"]): s for s in statement["surfaces"]}
@@ -199,7 +204,7 @@ class TestListingContract:
     @staticmethod
     def _collector() -> GithubCollector:
         c = GithubCollector.__new__(GithubCollector)
-        c.results = {"info": [], "warn": [], "error": []}
+        c._ctx = report_context()
         return c
 
     def test_a_refused_listing_is_unauthorized_unenumerated_and_not_admitted(self) -> None:

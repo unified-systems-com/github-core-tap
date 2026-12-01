@@ -41,7 +41,7 @@ One property this spec exists to protect for the work that follows it: **degrada
 | req-github-core-reliability-adaptive-pages | [Adaptive GraphQL Pages](#adaptive-graphql-pages) | Proposed | Page halving on timeout with a floor, recorded |
 | req-github-core-reliability-ratelimit | [Rate Limits](#rate-limits) | Proposed | Primary and secondary per GitHub's guidance; never burn to zero |
 | req-github-core-reliability-observability | [Observability](#observability) | Proposed | Every retry, degrade and page change as a run record; counts in the summary |
-| req-github-core-reliability-outcome | [Run Outcome](#run-outcome) | Proposed | What SUCCESSFUL and FAILED mean under degradation; single-flight per collector |
+| req-github-core-reliability-outcome | [Run Outcome](#run-outcome) | Proposed | What a complete and a failed run mean under degradation; single-flight per collector |
 | req-github-core-reliability-proof | [Proof](#proof) | Proposed | A fake GitHub that emits every failure class; every layer proven to degrade |
 | req-github-core-reliability-breaker | [Cross-Run Circuit Breaker](#cross-run-circuit-breaker) | Backlog | Stop calling a dependency that is down; needs state across runs |
 | req-github-core-reliability-conditional | [Conditional Requests](#conditional-requests) | Backlog | ETag / If-None-Match; an efficiency edge, not a reliability one |
@@ -309,7 +309,7 @@ GitHub's "couldn't respond to your request in time" is a statement about the que
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-github-core-reliability-adaptive-pages-1 | Halve On Timeout | Proposed | Two consecutive 504s on a 100-repository page yield the third request at 25; a fake that serves 25-repository pages then completes the layer SUCCESSFUL. | |
+| req-github-core-reliability-adaptive-pages-1 | Halve On Timeout | Proposed | Two consecutive 504s on a 100-repository page yield the third request at 25; a fake that serves 25-repository pages then completes the layer. | |
 | req-github-core-reliability-adaptive-pages-2 | Recorded | Proposed | The run carries a `PAGE_SIZE_REDUCED` record per reduction with layer, from, to. | |
 
 ### Rate Limits
@@ -341,7 +341,7 @@ RID: `req-github-core-reliability-observability`
 
 Status: `Proposed`
 
-Every decision the seam makes is a structured record on the run (`record_info` / `record_warn` with `message_code` and `message_data`), never only a log line:
+Every decision the seam makes is a structured diagnostic on the run report (`ctx.report.info` / `ctx.report.warn` with `message_code` and `message_data`, `req-tap-cares-run-diagnostics`), never only a log line:
 
 | Code | Level | When | Data |
 | --- | --- | --- | --- |
@@ -352,9 +352,9 @@ Every decision the seam makes is a structured record on the run (`record_info` /
 | `RATE_LIMIT_LOW` | warn | Once per run | remaining, limit, reset |
 | `RUN_BUDGET` | info | Run start and end | attempts_per_call, retry_budget, wall_clock, retries_used, seconds_used, points_spent |
 
-**Redaction is part of the record shape.** Records name the **endpoint template** (`/repos/{owner}/{repo}/actions/runs`, `graphql:config_layer`), never a full URL with its query string; GraphQL variables are never recorded except `login` and a cursor; error bodies are recorded as GitHub's `message` field only, truncated to 200 characters, or as `<non-JSON body, N bytes>`; no header is ever recorded (`Authorization`, `Retry-After` and rate-limit values are copied into typed fields, not as header dumps); a URL that carries a signature or token (artifact download redirects) is recorded as its template plus `signed_url: true`. The same rule already governs the existing `record_*` callers; this makes it a requirement the proof harness checks.
+**Redaction is part of the record shape.** Records name the **endpoint template** (`/repos/{owner}/{repo}/actions/runs`, `graphql:config_layer`), never a full URL with its query string; GraphQL variables are never recorded except `login` and a cursor; error bodies are recorded as GitHub's `message` field only, truncated to 200 characters, or as `<non-JSON body, N bytes>`; no header is ever recorded (`Authorization`, `Retry-After` and rate-limit values are copied into typed fields, not as header dumps); a URL that carries a signature or token (artifact download redirects) is recorded as its template plus `signed_url: true`. The same rule already governs the existing diagnostic callers; this makes it a requirement the proof harness checks.
 
-The run's `summary` ends with the counts: `… ; N retries, M surfaces degraded` (omitted when both are zero), so the collector table reads a flaky day at a glance.
+The run report's `summary` ends with the counts: `… ; N retries, M surfaces degraded` (omitted when both are zero), so the collector table reads a flaky day at a glance.
 
 #### Acceptance Criteria
 
@@ -362,7 +362,7 @@ The run's `summary` ends with the counts: `… ; N retries, M surfaces degraded`
 | --- | --- | :---: | --- | --- |
 | req-github-core-reliability-observability-1 | Records Present | Proposed | The proof harness's degraded run carries every applicable code above with the listed data keys. | |
 | req-github-core-reliability-observability-2 | Summary Counts | Proposed | A run with 3 retries and 1 degraded surface ends its summary with `; 3 retries, 1 surface degraded`; a clean run's summary is unchanged. | |
-| req-github-core-reliability-observability-3 | Redacted | Proposed | With the fake emitting a signed redirect URL, a 500 with a 5 KB HTML body and a 403 with a JSON message, the run's records contain the endpoint template, `signed_url: true`, `<non-JSON body, 5120 bytes>` and the 403's `message` — and no query string, header or token anywhere in `results`. | |
+| req-github-core-reliability-observability-3 | Redacted | Proposed | With the fake emitting a signed redirect URL, a 500 with a 5 KB HTML body and a 403 with a JSON message, the run's records contain the endpoint template, `signed_url: true`, `<non-JSON body, 5120 bytes>` and the 403's `message` — and no query string, header or token anywhere in the run report. | |
 
 ### Run Outcome
 ----
@@ -370,13 +370,13 @@ RID: `req-github-core-reliability-outcome`
 
 Status: `Proposed`
 
-Composes with tap_cares' failure-mode convention (`req-tap-cares-collector-failure-mode-1..7`): `record_error` + raise is how a run fails; one terminal write; the collector sets `summary`.
+Composes with tap_cares' failure-mode convention (`req-tap-cares-collector-failure-mode-1..7`) and the run report (`req-tap-cares-run-report`): an error diagnostic + raise is how a run fails; core seals the report in one terminal write; the collector sets the report's `summary`. Each repository in scope is a declared scope (`repository:<owner/name>`): a repository whose walk failed ends `failed` / `collection_failed`, the rest end `complete` once the collection batch lands, and core derives the conclusion from them (`req-tap-cares-run-conclusion`).
 
 | Outcome | When | Summary |
 | --- | --- | --- |
-| **SUCCESSFUL** (clean) | Every layer complete | As today |
-| **SUCCESSFUL** (degraded) | Any non-foundation layer degraded, or any surface incomplete | Today's counts plus `; N retries, M surfaces degraded` and the `INCOMPLETE_SURFACES` record. No new `CollectionJob` status — a distinct status would touch tap_cares for every plugin; the count and the record are the marker |
-| **FAILED** | A foundation layer failed **for any reason** — terminal, exhausted-transient, or partial; or an unclassified exception | `_abort` as today; partial batches linked additively; asserts nothing about absence |
+| **complete** (clean): `status` and `conclusion` `complete` | Every layer complete | As today |
+| **complete** (degraded): `status` `complete`; `conclusion` `complete`, or `partial` when a repository failed | Any non-foundation layer degraded, or any surface incomplete | Today's counts plus `; N retries, M surfaces degraded` and the `INCOMPLETE_SURFACES` record. A degraded surface does not yet end its repository's scope `partial`; the count and the record are the marker |
+| **failed**: `status` and `conclusion` `failed` | A foundation layer failed **for any reason** — terminal, exhausted-transient, or partial; or an unclassified exception | `_abort` as today; partial batches linked additively; asserts nothing about absence |
 
 **Foundation failure aborts regardless of class.** This is the one place the taxonomy does *not*
 decide what happens next, and it is stated here because reading the taxonomy alone gives the wrong
@@ -384,8 +384,8 @@ answer. A terminal failure normally means "record it, mark the surface unobserva
 on a foundation layer (credential resolution, the account listing, the repository listing) there is
 no surface left to carry on with. An unusable token (`401`), or a permission refusal on the
 repository listing (a `403` that reaches rule 4 of [The 403 rule](#the-403-rule-classifier-precedence)),
-would otherwise produce a run that lands zero repositories, completes, and reports `SUCCESSFUL
-(degraded)` — a run asserting the absence contract over data it never had the right to read. That is
+would otherwise produce a run that lands zero repositories, completes, and reports a degraded
+`complete` — a run asserting the absence contract over data it never had the right to read. That is
 the most reassuring possible output from a credential that simply could not look.
 
 So: on a foundation layer, every failure class ends the run. `exhausted transient` aborts (Goal 1),
@@ -394,15 +394,15 @@ degraded state, because there is no such thing as a partly-known repository set 
 scope a run with.
 
 
-**Single-flight, acquired atomically.** Mutual exclusion is an *acquisition*, not a check: at run start the seam takes a database lock on the collector's own row (`SELECT … FOR UPDATE` on the `Collector` node via the service layer) and, inside that lock, looks for a sibling job in `RUNNING` younger than the **orphan threshold** (`wall_clock + 5 min`, above the enforceable bound in `req-github-core-reliability-budget`). A fresh sibling → this run records `RUN_SKIPPED_CONCURRENT` and exits SUCCESSFUL with that summary. A sibling older than the threshold is presumed orphaned (tap#454): the skip is recorded with its age and this run proceeds. Two runs starting simultaneously serialize on the lock, so exactly one proceeds. The lock is held only for the check, never for the run. *Observed 2026-09-14:* a manual and a scheduled run overlapped for two minutes with no guard. If tap_cares lands a generic single-flight (tap#454), this requirement delegates to it and keeps only the threshold.
+**Single-flight, acquired atomically.** Mutual exclusion is an *acquisition*, not a check: at run start the seam takes a database lock on the collector's own row (`SELECT … FOR UPDATE` on the `Collector` node via the service layer) and, inside that lock, looks for a sibling job `running` younger than the **orphan threshold** (`wall_clock + 5 min`, above the enforceable bound in `req-github-core-reliability-budget`). A fresh sibling → this run records `RUN_SKIPPED_CONCURRENT` and exits `complete` with that summary. A sibling older than the threshold is presumed orphaned (tap#454): the skip is recorded with its age and this run proceeds. Two runs starting simultaneously serialize on the lock, so exactly one proceeds. The lock is held only for the check, never for the run. *Observed 2026-09-14:* a manual and a scheduled run overlapped for two minutes with no guard. If tap_cares lands a generic single-flight (tap#454), this requirement delegates to it and keeps only the threshold.
 
 #### Acceptance Criteria
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-github-core-reliability-outcome-1 | Degraded Is Successful And Says So | Proposed | A run with one degraded layer ends SUCCESSFUL, its summary carries the counts, and the `INCOMPLETE_SURFACES` record is present. | |
-| req-github-core-reliability-outcome-2 | Foundation Fails The Run | Proposed | A listing failure after budget ends FAILED with one error record. | |
-| req-github-core-reliability-outcome-3 | Single-Flight | Proposed | With a fresh RUNNING sibling the run skips and says so; with a stale one (older than the orphan threshold) it proceeds and records the presumed orphan. | |
+| req-github-core-reliability-outcome-1 | Degraded Is Successful And Says So | Proposed | A run with one degraded layer ends `complete`, its summary carries the counts, and the `INCOMPLETE_SURFACES` record is present. | |
+| req-github-core-reliability-outcome-2 | Foundation Fails The Run | Proposed | A listing failure after budget ends `failed` with one error diagnostic. | |
+| req-github-core-reliability-outcome-3 | Single-Flight | Proposed | With a fresh `running` sibling the run skips and says so; with a stale one (older than the orphan threshold) it proceeds and records the presumed orphan. | |
 | req-github-core-reliability-outcome-4 | Mutual Exclusion Under Simultaneous Start | Proposed | Two runs started in the same second against a locked test database yield exactly one proceeding and one `RUN_SKIPPED_CONCURRENT`, in either order. | |
 
 ### Proof

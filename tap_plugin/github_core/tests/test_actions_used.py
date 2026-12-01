@@ -34,6 +34,7 @@ from tap_grid.services import create_edge, create_node
 
 from .envelopes import envelope_key
 from tap_plugin.github_core.tests.conftest import dimension_view
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 
 def _create(type_slug: str, payload: dict):
@@ -156,7 +157,8 @@ def _collector(config: dict[str, Any] | None = None) -> GithubCollector:
     c._refs_by_repo = {}
     c._action_usage = {"actions": set(), "edges": 0, "unpinned": 0, "unobservable": 0}
     c.warnings = []  # type: ignore[attr-defined]
-    c.record_warn = lambda site, code, message, **kw: c.warnings.append(code)  # type: ignore[method-assign]
+    c._ctx = SpyContext()
+    c._ctx.report.on_warn = lambda site, code, message, **kw: c.warnings.append(code)  # type: ignore[method-assign]
     return c
 
 

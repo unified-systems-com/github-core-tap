@@ -1745,7 +1745,7 @@ The collector is a standard `CollectorBase` subclass registered by
 runs in two sequential phases per execution:
 
 1. **Collection phase** — fetch GitHub data for each configured repo, assemble
-   a GRIFT batch, submit via `CollectorBase.submit_grift`. This is the main
+   a GRIFT batch, submit via the run context's `ctx.submit_grift`. This is the main
    batch; on commit, GitHub nodes and execution-spine edges land.
 2. **Enrichment phase** — once the main batch is committed, query the
    just-landed GitHub nodes for the configured repos, run the grid-link
@@ -1985,7 +1985,7 @@ This timing is deliberate:
   *all* configured-repo GitHub nodes — not just newly-changed ones — so AWS
   data landing later picks up links on the next `github_core` execution
   without needing GitHub data to have changed.
-- **No new core infra.** Two sequential `CollectorBase.submit_grift` calls
+- **No new core infra.** Two sequential `ctx.submit_grift` calls
   through the standard path. The pre-commit consistency phase
   (`req-grid-service-batch-precommit-consistency`) is *not* a v0 host for
   enrichment — its spec explicitly defers adding a second consumer.
@@ -2251,7 +2251,7 @@ The collector `github_core_sbom_attestations` (`collectors/sbom_attestation_coll
 | req-github-core-sbom-attestations-8 | Unlisted Attestations Are Visible | In Development | The count GitHub lists is compared with the revisions verified; the surplus is recorded (or stops the run under `abort`) and never read; a listing that could not be read is unobserved, not zero, and a cut-short one says its count is a floor. | `tests/test_sbom_attestation_collector.py::TestPipelineLifecycle`; `tests/test_sbom_attestation_collector_run.py`. |
 | req-github-core-sbom-attestations-9 | Swappable Seams, Offline Tests | In Development | The verifier and the lister are injectable; the whole pipeline runs without Django, a socket or a process against the recorded `gh attestation verify` output, and yields the 94 findings and 27 vulnerabilities of revision 2. | `tests/test_sbom_attestation_collector.py::TestPipelineOnTheRecordedAttestations`; fixture `sbom-attestations-verify-tap-web-a9149a88.json.gz`. |
 | req-github-core-sbom-attestations-10 | The Command Is Tap's | In Development | `GhCliVerifier` runs `gh attestation verify oci://<image>@<digest> --owner ... --cert-identity <signer identity> --cert-oidc-issuer ... --predicate-type ... --format json [--signer-digest <pin>]` as a list (no shell), puts the token in the child environment only, passes no other inherited variable, scrubs the token from recorded output, and treats a non-list output or a missing `gh` as unavailable rather than as nothing verified. | `tests/test_sbom_attestation_collector.py::TestGhCliVerifier`. |
-| req-github-core-sbom-attestations-11 | One Batch Through submit_grift | In Development | A run submits one GRIFT document through `CollectorBase.submit_grift` with the default `on_rejection`, builds its credentials from the `github_core` collector envelope, never records the token, and closes the verifier it built. | `tests/test_sbom_attestation_collector_run.py`. |
+| req-github-core-sbom-attestations-11 | One Batch Through submit_grift | In Development | A run submits one GRIFT document through the run context's `ctx.submit_grift` with the default `on_rejection`, declares one scope (`surface:sbom-attestations`), builds its credentials from the `github_core` collector envelope, never records the token, and closes the verifier it built. | `tests/test_sbom_attestation_collector_run.py`. |
 | req-github-core-sbom-attestations-12 | Verifier Chosen By Config | In Development | The config's `verifier` is `sigstore_core` (default) or `gh`; the collector builds the matching verifier from the collector credential and the self-test checks what that choice needs (`sigstore_core` importable, or `gh` on `PATH`). | `tests/test_sbom_attestation_collector.py::TestConfig`; `tests/test_sbom_attestation_collector_run.py`. |
 | req-github-core-sbom-attestations-13 | Policy From The Trust List | In Development | `SigstoreCoreVerifier` builds each `sigstore_core` policy from the trust-list entry alone: GitHub Actions issuer, the entry's repository, its exact identity URI and, when pinned, its signer digest as the Build Signer Digest (never as the workflow SHA); a bundle is dropped, not trusted, when the policy or any check fails, and only a verifier that could not run is `VerifierUnavailable`. | `tests/test_sbom_attestation_collector.py::TestSigstoreCoreVerifier`. |
 | req-github-core-sbom-attestations-14 | Fetch Then Verify, Offline Tests | In Development | `GithubAttestationFetcher` reads the inline bundles of the listing endpoint (user fallback on 404, cut-short and bundle-less rows noted, a refusal unobserved) and caches per digest; the verifier, fetcher and `sigstore_core` entry points are injectable so the tests run with no socket. | `tests/test_sbom_attestation_collector.py::TestGithubAttestationFetcher`, `::TestSigstoreCoreVerifier`. |
