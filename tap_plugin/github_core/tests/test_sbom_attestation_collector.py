@@ -40,6 +40,7 @@ from .sbom_attestation_support import (
     cdx,
     make_item,
     recorded_results,
+    sbom_settings,
 )
 
 SIGNERS = cfg.load_trusted_signers(TRUST_LIST)
@@ -48,13 +49,7 @@ SUBJECT = cfg.Subject(image=IMAGE, digest=DIGEST)
 
 
 def _config(**over) -> cfg.SbomAttestationConfig:
-    base = {
-        "_description": "test",
-        "format": cfg.CONFIG_FORMAT,
-        "trusted_signers_path": str(TRUST_LIST),
-        "subjects": [{"_description": "tap-web arm64", "image": IMAGE, "digest": DIGEST}],
-    }
-    return cfg.parse_config({**base, **over})
+    return cfg.parse_config(sbom_settings(**over))
 
 
 def _items(*pairs) -> list[dict]:
@@ -65,10 +60,19 @@ def _items(*pairs) -> list[dict]:
 class TestConfig:
     """req-github-core-sbom-attestations-1"""
 
-    def test_a_valid_config_loads_with_its_defaults(self):
+    def test_valid_settings_load(self):
         c = _config()
-        assert c.subjects == (SUBJECT,) and c.on_unverified_attestation == "warn"
+        assert c.subjects == (SUBJECT,) and c.on_unverified_attestation == "warn" and c.owner == "unified-systems-com"
         assert SUBJECT.owner == "unified-systems-com" and SUBJECT.oci == f"oci://{IMAGE}@{DIGEST}"
+
+    @pytest.mark.parametrize(
+        "missing", ["owner", "trusted_signers_path", "on_unverified_attestation", "verifier", "batch_name", "subjects"]
+    )
+    def test_every_setting_is_required(self, missing):
+        settings = sbom_settings()
+        del settings[missing]
+        with pytest.raises(ConfigError, match=missing):
+            cfg.parse_config(settings)
 
     @pytest.mark.parametrize(
         "over",
@@ -77,7 +81,9 @@ class TestConfig:
             {"unknown": 1},
             {"trusted_signers_path": "relative/path.json"},
             {"on_unverified_attestation": "ignore"},
-            {"format": "other/1"},
+            {"format": "github-core-sbom-attestations/1"},
+            {"_description": "the 0.15 file's own description key"},
+            {"owner": "-bad-"},
             {"subjects": [{"_description": "x", "image": "docker.io/a/b", "digest": DIGEST}]},
             {"subjects": [{"_description": "x", "image": IMAGE, "digest": "sha256:abc"}]},
             {"subjects": [{"image": IMAGE, "digest": DIGEST}]},
@@ -107,9 +113,10 @@ class TestConfig:
         assert schema["description"]
         walk(schema)
 
-    def test_a_missing_file_is_a_config_error(self, tmp_path):
-        with pytest.raises(ConfigError, match="cannot read"):
-            cfg.load_config(tmp_path / "absent.json")
+    def test_the_schema_is_the_collectors_config_schema(self):
+        from tap_plugin.github_core.collectors.sbom_attestation_collector.collector import SbomAttestationCollector
+
+        assert SbomAttestationCollector.CONFIG_SCHEMA == json.loads(cfg.SCHEMA_PATH.read_text())
 
 
 class TestTrustList:

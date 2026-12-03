@@ -635,43 +635,31 @@ class TestCredentialEnvelope:
     def test_an_envelope_must_carry_at_least_one_credential(self) -> None:
         import jsonschema
 
+        jsonschema.validate({"app": {"app_id": 1, "private_key": "pem"}}, GITHUB_SCHEMA)
+        jsonschema.validate({"pat": {"token": "ghp_x"}}, GITHUB_SCHEMA)
         jsonschema.validate(
-            {"owner": "acme", "app": {"app_id": 1, "private_key": "pem"}}, GITHUB_SCHEMA
-        )
-        jsonschema.validate({"owner": "acme", "pat": {"token": "ghp_x"}}, GITHUB_SCHEMA)
-        jsonschema.validate(
-            {
-                "owner": "acme",
-                "app": {"app_id": 1, "private_key": "pem"},
-                "pat": {"token": "ghp_x"},
-            },
+            {"app": {"app_id": 1, "private_key": "pem"}, "pat": {"token": "ghp_x"}},
             GITHUB_SCHEMA,
         )
         with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate({"owner": "acme"}, GITHUB_SCHEMA)
+            jsonschema.validate({"api_base_url": "https://api.github.com"}, GITHUB_SCHEMA)
 
     def test_credential_material_cannot_sit_at_the_top_level(self) -> None:
-        """A token pasted beside `owner` instead of inside `pat` is caught at load rather than at
-        401 — strict schemas are the cheap half of credential hygiene."""
+        """A token pasted beside `api_base_url` instead of inside `pat` is caught at load rather
+        than at 401 — strict schemas are the cheap half of credential hygiene."""
         import jsonschema
 
         with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate({"owner": "acme", "token": "ghp_x"}, GITHUB_SCHEMA)
+            jsonschema.validate({"api_base_url": "https://api.github.com", "token": "ghp_x"}, GITHUB_SCHEMA)
 
     def test_legacy_envelopes_fold_into_the_current_shape(self) -> None:
         """One place converts, so nothing above the auth seam branches on which kind arrived."""
-        folded_pat = normalize_credentials(
-            "github_pat", {"token": "ghp_x", "owner": "acme"}
-        )
-        assert folded_pat == {"owner": "acme", "pat": {"token": "ghp_x"}}
+        folded_pat = normalize_credentials("github_pat", {"token": "ghp_x"})
+        assert folded_pat == {"pat": {"token": "ghp_x"}}
         folded_app = normalize_credentials(
-            "github_app",
-            {"app_id": 1, "app_slug": "s", "private_key": "pem", "owner": "acme"},
+            "github_app", {"app_id": 1, "app_slug": "s", "private_key": "pem"}
         )
-        assert folded_app == {
-            "owner": "acme",
-            "app": {"app_id": 1, "app_slug": "s", "private_key": "pem"},
-        }
+        assert folded_app == {"app": {"app_id": 1, "app_slug": "s", "private_key": "pem"}}
 
 
 class TestAuthSeam:
@@ -679,11 +667,12 @@ class TestAuthSeam:
     def _app_auth(
         installations: list[dict], owner: str = "acme", *, pat: bool = False
     ) -> GithubAuth:
-        data: dict = {"owner": owner, "app": {"app_id": 1, "private_key": "pem"}}
+        data: dict = {"app": {"app_id": 1, "private_key": "pem"}}
         if pat:
             data["pat"] = {"token": "ghp_x"}
+        # The account is the run configuration's (settings.scope.owner), handed to the seam.
         auth = GithubAuth(
-            kind="github", data=data, api_base_url="https://api.github.com"
+            kind="github", data=data, api_base_url="https://api.github.com", owner=owner
         )
         auth._installations = installations
         return auth
@@ -691,8 +680,8 @@ class TestAuthSeam:
     def test_a_token_only_envelope_reaches_no_app_surface(self) -> None:
         auth = GithubAuth(
             kind="github",
-            data={"owner": "acme", "pat": {"token": "t"}},
-            api_base_url="x",
+            data={"pat": {"token": "t"}},
+            api_base_url="x", owner="acme",
         )
         assert auth.has_pat and not auth.has_app
         assert auth.token() == "t"
@@ -727,8 +716,8 @@ class TestAuthSeam:
 
         token_only = GithubAuth(
             kind="github",
-            data={"owner": "acme", "pat": {"token": "t"}},
-            api_base_url="x",
+            data={"pat": {"token": "t"}},
+            api_base_url="x", owner="acme",
         )
         assert "GitHub App would show them" in token_only.absent_note(PREFER_APP)
         assert token_only.absent_note(PREFER_PAT) == ""
@@ -740,12 +729,12 @@ class TestAuthSeam:
 
     def test_a_token_only_envelope_cannot_mint_an_app_jwt(self) -> None:
         auth = GithubAuth(
-            kind="github", data={"owner": "a", "pat": {"token": "t"}}, api_base_url="x"
+            kind="github", data={"pat": {"token": "t"}}, api_base_url="x", owner="acme"
         )
         with pytest.raises(GithubAppAuthError):
             auth.app_jwt()
 
-    def test_the_installation_is_chosen_by_the_envelope_owner(
+    def test_the_installation_is_chosen_by_the_configured_owner(
         self, monkeypatch
     ) -> None:
         """An App installed into several accounts must be told which one. Taking the first would
@@ -963,7 +952,6 @@ class TestAppEndpointHygiene:
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(
                 {
-                    "owner": "acme",
                     "pat": {"token": "t"},
                     "api_base_url": "http://api.github.com",
                 },

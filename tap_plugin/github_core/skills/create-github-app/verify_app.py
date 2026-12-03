@@ -7,7 +7,11 @@ permission that is granted but unusable is worth finding here rather than mid-co
 Signing uses `cryptography` directly (already a dependency, built against the system OpenSSL that
 the FIPS posture validates), so App auth introduces no new crypto provider.
 
-Usage:  python verify_app.py [--secrets-root DIR]
+The account whose installation to mint for is `--owner`: since github_core 0.16 the envelope holds
+no scope (the collector's run configuration does, as `settings.scope.owner`), so the operator says
+which account to verify against, the same one the configuration names.
+
+Usage:  python verify_app.py --owner LOGIN [--secrets-root DIR]
 """
 
 from __future__ import annotations
@@ -132,6 +136,11 @@ def _ledger_diff(app: dict) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
+        "--owner",
+        required=True,
+        help="the account whose installation to verify: the run configuration's settings.scope.owner",
+    )
+    ap.add_argument(
         "--secrets-root",
         type=Path,
         default=Path(os.environ.get("TAP_SECRETS_ROOT", "/run/tap-secrets")),
@@ -145,13 +154,6 @@ def main() -> int:
     if d is None:
         print(f"  {describe_missing_app(envelope)} — nothing to verify")
         return 1
-    if not d.get("owner"):
-        # A legacy repos-only envelope is valid for collection but cannot be verified: `owner`
-        # is what selects the installation to mint a token for.
-        print(
-            "  envelope names no `owner` — verification needs the account whose installation to mint for"
-        )
-        return 1
     # Same control as create_app.py: the envelope is operator-written, but a mistyped or
     # tampered base URL here would carry a live installation token to it.
     try:
@@ -161,7 +163,7 @@ def main() -> int:
     except ValueError as exc:
         print(f"  envelope api_base_url rejected: {exc}")
         return 1
-    owner = d["owner"]
+    owner = args.owner
 
     print("  chain")
     jwt = mint_jwt(d["app"]["app_id"], d["app"]["private_key"])
@@ -184,10 +186,16 @@ def main() -> int:
     if status != 200 or not installs:
         print("    NOT INSTALLED — install it, then re-run")
         return 1
+    # The installation on the named account, or a refusal: the first installation is not a
+    # stand-in for it, exactly as the collector's auth seam refuses rather than guess.
     match = next(
         (i for i in installs if i["account"]["login"].lower() == owner.lower()),
-        installs[0],
+        None,
     )
+    if match is None:
+        on = ", ".join(sorted(str(i["account"]["login"]) for i in installs))
+        print(f"    NOT INSTALLED on {owner} (installed on: {on}) — install it there, then re-run")
+        return 1
     inst_id, sel = match["id"], match.get("repository_selection")
     print(
         f"    installation {inst_id} on {match['account']['login']} (repository_selection={sel})"

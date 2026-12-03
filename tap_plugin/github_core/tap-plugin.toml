@@ -113,8 +113,9 @@ github_core__app_installation = "tap_plugin.github_core.falsifiers.AppInstallati
 dimension = "grift/dimension.grift.json"
 repo-landing-page = "grift/repo-landing-page.grift.json"
 workflow-page = "grift/workflow-page.grift.json"
-# One not_configurable run configuration per collector (TAP 0.6.0, req-tap-cares-runconfig-seed-guard-2):
-# a collector cannot run, even to self-test, without its configuration.
+# Removes the not_configurable run configurations 0.15 seeded (a GRIFT `deletes` entry): both collectors declare a
+# CONFIG_SCHEMA since 0.16, and the release that changes a declaration swaps the seed
+# (req-tap-cares-runconfig-mode-switch-1). A configurable collector's configurations are an operator's.
 run_configuration = "grift/run-configuration.grift.json"
 
 [[boot.records]]

@@ -64,8 +64,13 @@ class GithubAuth:
     which is the worst kind (`req-github-core-app-auth-7`).
     """
 
-    def __init__(self, *, kind: str, data: dict[str, Any], api_base_url: str) -> None:
+    def __init__(self, *, kind: str, data: dict[str, Any], api_base_url: str, owner: str | None) -> None:
+        """`owner` is the account whose App installation to authenticate as, from the run
+        configuration (`settings.scope.owner`), or None when the configuration names
+        repositories without an account. Keyword-only and with no default: every caller says
+        which account it means, or that it names none (req-github-core-run-configuration)."""
         self._data = normalize_credentials(kind, data)
+        self._owner = owner or ""
         self._app = self._data.get("app") or {}
         self._pat = self._data.get("pat") or {}
         self._api_base_url = api_base_url
@@ -155,14 +160,14 @@ class GithubAuth:
     def _mint_installation_token(self) -> str:
         """Pick this account's installation and trade the JWT for its token.
 
-        The envelope's `owner` selects the installation rather than "the first one": an App
+        The configuration's `owner` selects the installation rather than "the first one": an App
         installed into several accounts would otherwise collect one account's repositories under
         another account's name, silently and plausibly.
         """
         installations = self.installations()
         if not installations:
             raise GithubAppAuthError("App has no installations — nothing to collect as")
-        owner = str(self._data.get("owner") or "")
+        owner = self._owner
         chosen: dict[str, Any] | None = None
         if owner:
             chosen = next(
@@ -175,11 +180,12 @@ class GithubAuth:
                     f"App is not installed on {owner!r} (installed on: {available or 'nothing'})"
                 )
         else:
-            # A repos-only envelope names no account. One installation is unambiguous; several are
-            # not, and guessing would attribute one account's data to another.
+            # A configuration scoped `by: repositories` names no account. One installation is
+            # unambiguous; several are not, and guessing would attribute one account's data to
+            # another.
             if len(installations) > 1:
                 raise GithubAppAuthError(
-                    "App has several installations and the envelope names no `owner` to choose between them"
+                    "App has several installations and the run configuration names no `owner` to choose between them"
                 )
             chosen = installations[0]
         self._installation = chosen

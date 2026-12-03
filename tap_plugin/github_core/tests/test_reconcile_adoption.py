@@ -37,7 +37,7 @@ from tap_grid.completeness import completeness_of
 from tap_grid.falsifiers import verdicts_of
 from tap_grid.models import Batch, Edge
 
-from .fake_estate import OWNER, REPO, Secret, config_repo, fake_rest, register
+from .fake_estate import OWNER, REPO, config_repo, fake_rest, register, serve_envelope
 
 
 def _assigned(model: Any, **natural_key: Any) -> str:
@@ -75,7 +75,7 @@ class TestOneRunAgainstTheFakeGithub:
     @staticmethod
     def _run_and_assert(monkeypatch: pytest.MonkeyPatch) -> None:
         fake = fake_rest()
-        monkeypatch.setattr(collector_module, "resolve_github_secret", lambda *a, **k: Secret())
+        serve_envelope(monkeypatch, collector_module)
         monkeypatch.setattr(collector_module, "GithubClient", lambda **kw: fake)
         monkeypatch.setattr(GithubGraphQLClient, "fetch_config_layer", lambda self, login: ([config_repo()], []))
         monkeypatch.setattr(GithubGraphQLClient, "fetch_pull_request_layer", lambda self, login: ({}, []))
@@ -162,7 +162,7 @@ class TestAFailedRepositoryDoesNotLeaveAnAdmittedSurface:
         )
         fake.refuse(f"/repos/{broken}/actions/runs", 502)  # after the workflows listing, before the runs
         second = {**config_repo(), "nameWithOwner": broken, "name": "broken", "databaseId": 11}
-        monkeypatch.setattr(collector_module, "resolve_github_secret", lambda *a, **k: Secret())
+        serve_envelope(monkeypatch, collector_module)
         monkeypatch.setattr(collector_module, "GithubClient", lambda **kw: fake)
         monkeypatch.setattr(
             GithubGraphQLClient, "fetch_config_layer", lambda self, login: ([config_repo(), second], [])

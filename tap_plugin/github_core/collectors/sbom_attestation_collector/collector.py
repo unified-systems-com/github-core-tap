@@ -1,7 +1,7 @@
 """SbomAttestationCollector: CI-signed CycloneDX SBOMs, verified against the trust list, mapped to findings.
 
-Spec: specs/spec-github-core-v0.md (req-github-core-sbom-attestations). One run reads every subject the
-operator's config names, verifies its attestations (``verifier.py``), keeps the highest revision per serial as
+Spec: specs/spec-github-core-v0.md (req-github-core-sbom-attestations). One run reads every subject its run
+configuration names (req-github-core-run-configuration), verifies its attestations (``verifier.py``), keeps the highest revision per serial as
 current and the earlier ones as superseded, maps them through computing_core's verified parser and this
 plugin's ``sbom_vulnerability_grift``, and submits the result through ``CollectorBase.submit_grift`` with the
 default abort on rejection.
@@ -9,10 +9,8 @@ default abort on rejection.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors import (
     CollectorConfig,
     CollectorDocRef,
@@ -28,8 +26,15 @@ from tap_cares.run_report import Scope
 from ..github_collector.api_client import GithubClient
 from ..github_collector.auth import GithubAuth
 from ..github_collector.batch import with_header
-from ..github_collector.secret import GITHUB_SECRET_REF, api_base_url, resolve_github_secret
-from .config import CONFIG_FILENAME, SbomAttestationConfig, TrustedSigner, load_config, load_trusted_signers
+from ..github_collector.secret import SCHEMA_BY_KIND, api_base_url, configured_secret_ref, resolve_github_secret
+from .config import (
+    SCHEMA_VERSION,
+    SbomAttestationConfig,
+    TrustedSigner,
+    load_trusted_signers,
+    parse_config,
+    settings_schema,
+)
 from .errors import SbomAttestationError
 from .lister import AttestationLister, GithubAttestationLister
 from .pipeline import PipelineResult, run_pipeline
@@ -72,12 +77,16 @@ _DOCS = (
 class SbomAttestationCollector(CollectorBase):
     """Fetch, verify and feed signed SBOM attestations to the SBOM vulnerability mapping."""
 
-    #: The run-configuration declaration core requires of every collector class (TAP 0.6.0,
-    #: req-tap-cares-runconfig-schema). Nothing is configurable per run today: the subjects and the
-    #: trust list are read from the operator's config file beside the credential (config.py), so
-    #: the collector has exactly one configuration, the one grift/run-configuration.grift.json
-    #: seeds. One run at a time: two overlapping runs would land the same revisions twice.
-    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    #: The run configuration (req-github-core-run-configuration, req-tap-cares-runconfig-schema-1): the
+    #: subjects, the trust list and the verifier, read from `ctx.config.settings`. The plugin seeds
+    #: none — the subjects are a deployment's own images — so an operator creates one before the
+    #: collector can run.
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = settings_schema()
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = SCHEMA_VERSION
+    #: The envelope kinds a configuration's `secret_ref` may name: the GitHub Core collector's.
+    SECRET_KINDS: ClassVar[dict[str, Any]] = dict(SCHEMA_BY_KIND)
+    #: One run at a time: two overlapping runs would land the same revisions twice, and two
+    #: configurations may name the same subjects.
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
 
@@ -85,50 +94,40 @@ class SbomAttestationCollector(CollectorBase):
     #: `gh`-backed verifier and the REST lister from the collector credential.
     verifier: ClassVar[AttestationVerifier | None] = None
     lister: ClassVar[AttestationLister | None] = None
-    #: Where the operator's config is read from; tests point it at a temporary file.
-    config_path: ClassVar[Path | None] = None
-
-    @classmethod
-    def _config_path(cls) -> Path:
-        if cls.config_path is not None:
-            return cls.config_path
-        from django.conf import settings  # local: the pure modules never import Django
-
-        return Path(settings.TAP_SECRETS_ROOT) / GITHUB_SECRET_REF.scope / CONFIG_FILENAME
 
     @classmethod
     def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
-        """Config valid, trust list valid, credential placed, and `gh` present when no verifier is injected."""
+        """Settings valid, trust list valid, credential placed, and `gh` present when no verifier is injected."""
         checks: list[Any] = []
 
         def stop(summary: str) -> CollectorSelfTestResult:
             return CollectorSelfTestResult.from_checks(checks, summary=summary, docs=_DOCS)
 
         try:
-            config = load_config(cls._config_path())
-            signers = load_trusted_signers(config.trusted_signers_path)
+            settings = parse_config(config.settings)
+            signers = load_trusted_signers(settings.trusted_signers_path)
         except SbomAttestationError as exc:
             checks.append(
                 check_fail("SBOM_CONFIG_VALID", str(exc), readiness_status=CollectorReadinessStatus.UNCONFIGURED, docs=_DOCS)
             )
-            return stop("The SBOM attestation config or trust list is unusable.")
+            return stop("The SBOM attestation settings or trust list are unusable.")
         checks.append(
             check_pass(
                 "SBOM_CONFIG_VALID",
-                f"{len(config.subjects)} subject(s); {len(signers)} trusted signer(s).",
-                context={"subjects": len(config.subjects), "signers": len(signers)},
+                f"{len(settings.subjects)} subject(s); {len(signers)} trusted signer(s).",
+                context={"subjects": len(settings.subjects), "signers": len(signers)},
                 docs=_DOCS,
             )
         )
         try:
-            resolve_github_secret(GITHUB_SECRET_REF)
+            resolve_github_secret(configured_secret_ref(config.secret_ref))
         except SecretError as exc:
             checks.append(
                 check_fail("GITHUB_SECRET_VALID", f"Collector credential is unusable: {exc}", readiness_status=CollectorReadinessStatus.UNCONFIGURED, docs=_DOCS)
             )
             return stop("No usable collector credential.")
         checks.append(check_pass("GITHUB_SECRET_VALID", "Collector credential resolves.", docs=_DOCS))
-        if cls.verifier is None and config.verifier == "gh":
+        if cls.verifier is None and settings.verifier == "gh":
             import shutil
 
             if shutil.which("gh") is None:
@@ -170,19 +169,19 @@ class SbomAttestationCollector(CollectorBase):
         ctx.report.declare_scopes([ATTESTATIONS_SCOPE])
         self._ctx.report.info(_SITE_RUN_STARTED, "RUN_STARTED", "SBOM attestation collection started.")
         try:
-            config: SbomAttestationConfig = load_config(self._config_path())
+            config: SbomAttestationConfig = parse_config(ctx.config.settings)
             signers: tuple[TrustedSigner, ...] = load_trusted_signers(config.trusted_signers_path)
         except SbomAttestationError as exc:
-            self._abort(_SITE_ABORT_CONFIG, "CONFIG_UNUSABLE", f"Collector config or trust list unusable: {exc}")
+            self._abort(_SITE_ABORT_CONFIG, "CONFIG_UNUSABLE", f"Run configuration settings or trust list unusable: {exc}")
             return
         verifier = type(self).verifier
         lister = type(self).lister
         owned_verifier: GhCliVerifier | None = None
         if verifier is None or lister is None:
             try:
-                secret = resolve_github_secret(GITHUB_SECRET_REF)
+                secret = resolve_github_secret(configured_secret_ref(ctx.config.secret_ref))
                 data = dict(secret.data)
-                auth = GithubAuth(kind=secret.kind, data=data, api_base_url=api_base_url(data))
+                auth = GithubAuth(kind=secret.kind, data=data, api_base_url=api_base_url(data), owner=config.owner)
                 token = auth.token()
             except Exception as exc:  # noqa: BLE001 - any credential failure stops the run, loudly
                 self._abort(_SITE_ABORT_CREDENTIAL, "SECRET_UNUSABLE", f"GitHub credential unusable: {type(exc).__name__}: {exc}")

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://unified-systems-com.github.io/github-core-tap/schemas/sbom_attestation_run_configuration.schema.json",
+  "title": "GitHub Core SBOM attestation collector run configuration",
+  "description": "Which image digests the SBOM attestation collector reads, where its default-deny trust list lives, and how it verifies (req-github-core-sbom-attestations-1, req-github-core-run-configuration). Until github_core 0.16 this was an operator file beside the credential under TAP_SECRETS_ROOT; it is the collector's run configuration now, and the credential stays in the envelope the configuration's secret_ref names. No image name is built into the plugin, and every setting is required: nothing is defaulted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["owner", "trusted_signers_path", "on_unverified_attestation", "verifier", "batch_name", "subjects"],
+  "properties": {
+    "owner": {
+      "type": "string",
+      "title": "Account",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$",
+      "description": "Login of the GitHub organization or user whose attestations are read. With an App credential it SELECTS the installation the run authenticates as, as the GitHub Core collector's scope owner does; it moved here from the envelope with the rest of the run settings."
+    },
+    "trusted_signers_path": {
+      "type": "string",
+      "title": "Trust list path",
+      "minLength": 1,
+      "pattern": "^/[^\\u0000]*$",
+      "description": "Absolute path, on the instance, of the trust list (tap's scripts/sbom/trusted-signers.json, format tap-sbom-trusted-signers/1). Read at the start of every run; an unreadable, invalid or empty list refuses the run."
+    },
+    "on_unverified_attestation": {
+      "enum": ["warn", "abort"],
+      "title": "When GitHub lists attestations the trust list did not verify",
+      "description": "Record a warning (warn) or stop the run before anything is submitted (abort). The unverified attestations are never read either way."
+    },
+    "verifier": {
+      "enum": ["sigstore_core", "gh"],
+      "title": "Verifier",
+      "description": "Who checks the signature chain. sigstore_core verifies each bundle in process with the sigstore_core plugin under a policy built from the trust list entry; gh runs `gh attestation verify` per trust list entry and needs the gh CLI on PATH. Both are held to the trust list again afterwards."
+    },
+    "batch_name": {
+      "type": "string",
+      "title": "Batch name",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "Name of the GRIFT batch the run submits."
+    },
+    "subjects": {
+      "type": "array",
+      "title": "Subjects",
+      "minItems": 1,
+      "maxItems": 200,
+      "description": "The image digests whose attestations are read. Each is one attested subject: a per-architecture manifest digest, because that is what CI signs. Image tags are never resolved here (a tag is mutable).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["_description", "image", "digest"],
+        "properties": {
+          "_description": {"type": "string", "minLength": 1, "description": "What this subject is and why it is read."},
+          "image": {
+            "type": "string",
+            "pattern": "^ghcr\\.io/[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._/-]*$",
+            "description": "The image repository without tag or digest, e.g. ghcr.io/<owner>/<name>. The second path segment is the owner whose attestations are read."
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "The manifest digest the attestations are about."
+          }
+        }
+      }
+    }
+  }
+}

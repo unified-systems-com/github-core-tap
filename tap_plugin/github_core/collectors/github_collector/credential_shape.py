@@ -26,19 +26,18 @@ LEGACY_APP_KIND = "github_app"
 
 
 def normalize_credentials(kind: str, data: dict[str, Any]) -> dict[str, Any]:
-    """Fold any accepted envelope kind into the current `{owner, api_base_url, app?, pat?, ...}` shape.
+    """Fold any accepted envelope kind into the current `{api_base_url?, app?, pat?}` shape.
 
     One place converts, so every caller above the auth seam reasons about one shape and the
     transition off the single-credential kinds is a detail rather than a branch in every consumer.
-    An unrecognised kind folds to the scope fields alone — no `app`, no `pat` — so a caller that
+    An unrecognised kind folds to `api_base_url` alone — no `app`, no `pat` — so a caller that
     asks `has_app` / `has_pat` gets "neither" rather than an exception; refusing the kind BY NAME
-    is `resolve_github_secret`'s job.
+    is `resolve_github_secret`'s job. The collection scope is not the envelope's (github_core 0.16
+    moved it to the run configuration), so nothing here carries it.
     """
     if kind == GITHUB_KIND:
         return dict(data)
-    folded: dict[str, Any] = {
-        key: data[key] for key in ("owner", "api_base_url", "repos", "initial_run_limit") if key in data
-    }
+    folded: dict[str, Any] = {key: data[key] for key in ("api_base_url",) if key in data}
     if kind == LEGACY_APP_KIND:
         folded["app"] = {key: data[key] for key in ("app_id", "app_slug", "private_key") if key in data}
     elif kind == LEGACY_PAT_KIND and data.get("token"):

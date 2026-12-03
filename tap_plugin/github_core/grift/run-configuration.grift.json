@@ -3,9 +3,7 @@
     "grift_version": "1",
     "spine_version": 2,
     "type_versions": {
-      "CONFIGURES": 1,
       "batch": 2,
-      "collector": 2,
       "run_configuration": 1
     }
   },
@@ -13,90 +11,35 @@
   "batches": [
     {
       "batch_entity": {
-        "entity_id": "01a225ae-fd4f-7062-a2ce-7a962dcd2324",
+        "entity_id": "01a23997-9278-7686-9df6-d45b1b6fb2a5",
         "entity_type": "batch",
-        "name": "github_core run configurations v0",
+        "name": "github_core run configurations v1",
         "dimensions": {}
       },
       "batch_node": {
         "source": "tap_plugin.github_core.grift.run-configuration",
-        "name": "github_core run configurations v0",
-        "description": "The plugin's not-configurable run configurations, one per collector (req-tap-cares-runconfig-not-configurable-1): no settings and no secret, so each collector runs exactly as before. A Schedule targets one of these, not the collector (req-tap-cares-runconfig-selection-1)."
+        "name": "github_core run configurations v1",
+        "description": "Removes the not_configurable run configurations github_core 0.15 seeded, one per collector. Both collectors declare a CONFIG_SCHEMA since 0.16 (req-github-core-run-configuration), and the release that changes a declaration removes the old seed (req-tap-cares-runconfig-mode-switch-1). The plugin seeds no configurable configuration: a scope names a real account and real images, which only an operator knows, so a configuration comes from the editor, the API or a boot profile's configurations section. Deleting a configuration tombstones its CONFIGURES edge with it."
       },
-      "nodes": [
-        {
-          "entity": {
+      "nodes": [],
+      "edges": [],
+      "deletes": {
+        "on_missing": "ignore",
+        "on_tombstoned": "ignore",
+        "edges": [],
+        "nodes": [
+          {
             "entity_id": "01a225ae-fd4f-7843-9d0e-a9bbc362c844",
             "entity_type": "run_configuration",
-            "name": "GitHub Core Collector",
-            "dimensions": {
-              "tap_cares": "run_configuration"
-            }
+            "reason": "GitHub Core Collector \u2014 github_core 0.16: this collector now declares a CONFIG_SCHEMA, so its not_configurable configuration contradicts the declaration and must go (req-tap-cares-runconfig-mode-switch-1). A schedule that targeted it fails loudly until it is retargeted to an operator-created configuration."
           },
-          "node": {
-            "name": "GitHub Core Collector",
-            "description": "The GitHub collector's only configuration; nothing is configurable per run (its account or repo scope travels with the credential).",
-            "configurability": "not_configurable",
-            "settings": {},
-            "seeded_by": "plugin:github_core"
-          }
-        },
-        {
-          "entity": {
+          {
             "entity_id": "01a225ae-fd4f-750e-8a2d-e072f026ef14",
             "entity_type": "run_configuration",
-            "name": "GitHub Core SBOM Attestation Collector",
-            "dimensions": {
-              "tap_cares": "run_configuration"
-            }
-          },
-          "node": {
-            "name": "GitHub Core SBOM Attestation Collector",
-            "description": "The SBOM attestation collector's only configuration; nothing is configurable per run (its subjects and trust list are read from the operator's config file beside the credential).",
-            "configurability": "not_configurable",
-            "settings": {},
-            "seeded_by": "plugin:github_core"
+            "reason": "GitHub Core SBOM Attestation Collector \u2014 github_core 0.16: this collector now declares a CONFIG_SCHEMA, so its not_configurable configuration contradicts the declaration and must go (req-tap-cares-runconfig-mode-switch-1). A schedule that targeted it fails loudly until it is retargeted to an operator-created configuration."
           }
-        }
-      ],
-      "edges": [
-        {
-          "entity": {
-            "entity_id": "01a225ae-fd4f-7d2a-9529-ba7bfc8368cc",
-            "entity_type": "edge",
-            "dimensions": {}
-          },
-          "edge": {
-            "edge_type": "CONFIGURES",
-            "properties": {},
-            "from_entity_id": "01a225ae-fd4f-7843-9d0e-a9bbc362c844",
-            "to_key": {
-              "entity_type": "collector",
-              "key": {
-                "collector_registry": "github_core:github_core"
-              }
-            }
-          }
-        },
-        {
-          "entity": {
-            "entity_id": "01a225ae-fd4f-75b8-929f-828032cb22f6",
-            "entity_type": "edge",
-            "dimensions": {}
-          },
-          "edge": {
-            "edge_type": "CONFIGURES",
-            "properties": {},
-            "from_entity_id": "01a225ae-fd4f-750e-8a2d-e072f026ef14",
-            "to_key": {
-              "entity_type": "collector",
-              "key": {
-                "collector_registry": "github_core:github_core_sbom_attestations"
-              }
-            }
-          }
-        }
-      ]
+        ]
+      }
     }
   ]
 }

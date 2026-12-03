@@ -44,23 +44,24 @@ from .credential_shape import (  # noqa: F401 — re-exports
 GITHUB_SECRET_KIND = LEGACY_PAT_KIND
 GITHUB_APP_SECRET_KIND = LEGACY_APP_KIND
 
-# The well-known SecretRef for the github_core collector. v0 has no per-
-# instance config; the operator drops `github_core/collector.secret.json` under
-# TAP_SECRETS_ROOT (no plugin config in core infra — operator-owned, off-grid).
-# `scope` names the consuming plugin's slug, not the credential provider
-# (req-tap-cares-secrets-consumer-scoping).
-GITHUB_SECRET_REF = SecretRef(scope="github_core", key="collector")
+# No fixed SecretRef: since github_core 0.16 each run configuration names its envelope in its
+# `secret_ref` (`scope:key`, scope `github_core`), so one grid can watch two accounts with two
+# envelopes (req-tap-cares-runconfig-credential, req-github-core-run-configuration). The operator
+# still places the envelope under TAP_SECRETS_ROOT (off-grid); `github_core:collector` is the
+# conventional key the create-github-app skill writes, not a default anything falls back to.
 
 # github_core owns this schema for the kind's `data` (req-github-core-secret-2).
-# Strict: additionalProperties false. Behavioral knobs beyond `initial_run_limit`
-# were pruned in the spec's Pruned Knobs section; the schema enforces that
-# pruning at load time.
+# Strict: additionalProperties false.
 #
-# Scope (req-github-core-org-scope): the collector's target is an ACCOUNT — `owner`, the
-# login of a GitHub organization or user — and the collector enumerates that account's
-# repositories itself. `repos` is then an optional include-filter. A `repos`-only envelope
-# (no `owner`) remains valid: the explicit list IS the scope — the degenerate run config,
-# never a parallel code path (tap#142). At least one of the two must be present.
+# The envelope holds the credential and what an envelope-only liveness check needs to reach GitHub
+# and prove the credential authenticates (`api_base_url`), and nothing else
+# (req-tap-cares-runconfig-credential, the destination rule). The collection scope (`owner`,
+# `repos`) and `initial_run_limit` moved to the collector's run configuration in github_core 0.16
+# (req-github-core-run-configuration). An envelope that still carries one is refused, by name:
+# each moved field is declared below as a property no value satisfies, so validation fails AT
+# that field's path, and `resolve_github_secret` says where it went. Ignoring it would leave the
+# operator believing a scope applies that no run reads.
+#
 # One derivation for the three schemas below (req-tap-derive-once). These had already
 # drifted: two carried the full rule and the combined kind carried a bare `^https://`,
 # which still admits `https://u:p@host` and `https://host?x=1`. A security constraint
@@ -71,29 +72,41 @@ GITHUB_SECRET_REF = SecretRef(scope="github_core", key="collector")
 # given; the REST and GraphQL clients carry a `# nosec B310` citing THIS as what makes
 # them safe.
 _HTTPS_BASE_URL_PATTERN = r"^https://[^\s/@?#]+(/[^\s?#]*)?$"
-_ACCOUNT_LOGIN_PATTERN = r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$"
-_OWNER_REPO_PATTERN = r"^[^/]+/[^/]+$"
 
-# The collection scope is `owner` (enumerate the account) OR `repos` (the explicit list IS the
-# scope — the degenerate run config, tap#142). One derivation for every credential kind: the
-# combined kind used to require `owner` while the single-credential kinds accepted either, so a
-# repos-only envelope was valid with a PAT alone or an App alone and invalid the moment both were
-# supplied (github-core#139). The App side already handles a repos-only envelope — one
-# installation is unambiguous, several are refused — so only the schema forbade it.
-_SCOPE_ANY_OF: list[dict[str, Any]] = [{"required": ["owner"]}, {"required": ["repos"]}]
+#: The fields github_core 0.16 moved from the envelope to the run configuration, and where each
+#: went. The single list both the schemas and `resolve_github_secret` read.
+MOVED_TO_RUN_CONFIGURATION: dict[str, str] = {
+    "owner": "settings.scope.owner",
+    "repos": "settings.scope.repos",
+    "initial_run_limit": "settings.initial_run_limit",
+}
+
+
+def _moved(field: str) -> dict[str, Any]:
+    """A property no value satisfies: an envelope carrying `field` fails validation at its path."""
+    return {
+        "not": {},
+        "description": (
+            f"Moved to the github_core collector's run configuration ({MOVED_TO_RUN_CONFIGURATION[field]}) "
+            "in github_core 0.16. An envelope carrying it is refused; remove it and set it on the configuration."
+        ),
+    }
+
+
+_MOVED_PROPERTIES: dict[str, dict[str, Any]] = {field: _moved(field) for field in MOVED_TO_RUN_CONFIGURATION}
 
 GITHUB_PAT_SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "description": (
         "Data block of the github_core collector's github_pat credential: a fine-grained, "
-        "READ-ONLY personal access token whose resource owner is the observed account, plus the "
-        "collection scope. Least privilege: Metadata + Contents + Actions read on the scoped "
-        "repositories; Administration read only if runner nodes are wanted. Never write scopes."
+        "READ-ONLY personal access token whose resource owner is the observed account. Least "
+        "privilege: Metadata + Contents + Actions read on the scoped repositories; Administration "
+        "read only if runner nodes are wanted. Never write scopes. The collection scope is the run "
+        "configuration's, not the envelope's."
     ),
     "additionalProperties": False,
     "required": ["token"],
-    "anyOf": _SCOPE_ANY_OF,
     "properties": {
         "token": {
             "type": "string",
@@ -116,35 +129,7 @@ GITHUB_PAT_SCHEMA: dict[str, Any] = {
                 "userinfo, query or fragment — it is interpolated into every request URL."
             ),
         },
-        "owner": {
-            "type": "string",
-            "pattern": _ACCOUNT_LOGIN_PATTERN,
-            "description": (
-                "Login of the GitHub organization or user whose repositories are the collection "
-                "scope. The collector enumerates the account's repositories (org first, user "
-                "fallback) and records the enumeration on the run."
-            ),
-        },
-        "repos": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-                "type": "string",
-                "pattern": _OWNER_REPO_PATTERN,
-                "minLength": 3,
-            },
-            "description": (
-                "Explicit `owner/repo` targets. With `owner` present: an include-filter over the "
-                "enumerated repositories. Without `owner`: the scope itself (the legacy, "
-                "degenerate form)."
-            ),
-        },
-        "initial_run_limit": {
-            "type": "integer",
-            "minimum": 1,
-            "default": 10,
-            "description": "Number of latest workflow runs to seed per repository on first collection.",
-        },
+        **_MOVED_PROPERTIES,
     },
 }
 
@@ -159,12 +144,12 @@ GITHUB_APP_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
         "Data block of the github_core collector's github_app credential: the App's numeric id and "
-        "PEM private key, plus the collection scope. The App's granted permissions are declared at "
-        "installation time on GitHub, derived from the collection manifest — never widened here."
+        "PEM private key. The App's granted permissions are declared at installation time on "
+        "GitHub, derived from the collection manifest — never widened here. The collection scope, "
+        "and the account whose installation a run authenticates as, are the run configuration's."
     ),
     "additionalProperties": False,
     "required": ["app_id", "private_key"],
-    "anyOf": _SCOPE_ANY_OF,
     "properties": {
         "app_id": {
             "type": ["integer", "string"],
@@ -197,28 +182,7 @@ GITHUB_APP_SCHEMA: dict[str, Any] = {
                 "https with no userinfo, query or fragment — it is interpolated into every request URL."
             ),
         },
-        "owner": {
-            "type": "string",
-            "pattern": _ACCOUNT_LOGIN_PATTERN,
-            "description": (
-                "Login of the organization or user whose repositories are the collection scope. It "
-                "also SELECTS the installation to authenticate as: an App installed into several "
-                "accounts must be told which one, or it would collect one account's repositories "
-                "under another's name."
-            ),
-        },
-        "repos": {
-            "type": "array",
-            "minItems": 1,
-            "items": {"type": "string", "pattern": _OWNER_REPO_PATTERN, "minLength": 3},
-            "description": "Explicit `owner/repo` targets — an include-filter with `owner`, the scope without it.",
-        },
-        "initial_run_limit": {
-            "type": "integer",
-            "minimum": 1,
-            "default": 10,
-            "description": "Number of latest workflow runs to seed per repository on first collection.",
-        },
+        **_MOVED_PROPERTIES,
     },
 }
 
@@ -244,22 +208,8 @@ GITHUB_SCHEMA: dict[str, Any] = {
         "for each source, and records which credential a missing answer would have needed."
     ),
     "additionalProperties": False,
-    "allOf": [
-        {"anyOf": [{"required": ["app"]}, {"required": ["pat"]}]},
-        {"anyOf": _SCOPE_ANY_OF},
-    ],
+    "anyOf": [{"required": ["app"]}, {"required": ["pat"]}],
     "properties": {
-        "owner": {
-            "type": "string",
-            "pattern": _ACCOUNT_LOGIN_PATTERN,
-            "description": (
-                "Login of the organization or user whose repositories are the collection scope. "
-                "Also SELECTS the App installation to authenticate as: an App installed into "
-                "several accounts must be told which one, or it would collect one account's "
-                "repositories under another's name. Optional when `repos` is given: the App "
-                "then requires exactly one installation and refuses to guess between several."
-            ),
-        },
         "api_base_url": {
             "type": "string",
             "pattern": _HTTPS_BASE_URL_PATTERN,
@@ -312,22 +262,7 @@ GITHUB_SCHEMA: dict[str, Any] = {
                 },
             },
         },
-        "repos": {
-            "type": "array",
-            "minItems": 1,
-            "items": {"type": "string", "pattern": _OWNER_REPO_PATTERN, "minLength": 3},
-            "description": (
-                "Explicit `owner/repo` targets. With `owner` present: an include-filter over the "
-                "enumerated repositories. Without `owner`: the scope itself — a single-repository "
-                "PAT or a personal App is a valid starting point (github-core#139)."
-            ),
-        },
-        "initial_run_limit": {
-            "type": "integer",
-            "minimum": 1,
-            "default": 10,
-            "description": "Number of latest workflow runs to seed per repository on first collection.",
-        },
+        **_MOVED_PROPERTIES,
     },
 }
 
@@ -345,15 +280,46 @@ class GithubCredentialError(Exception):
     """The collector's credential is missing or otherwise unusable."""
 
 
-def resolve_github_secret(ref: SecretRef = GITHUB_SECRET_REF) -> Secret:
+#: The only envelope scope a github_core configuration may name: the plugin's own.
+_ENVELOPE_SCOPE = "github_core"
+
+
+def configured_secret_ref(secret_ref: str) -> SecretRef:
+    """The envelope a run configuration names, as a `SecretRef`; refused when it names none.
+
+    A github_core configuration always names its envelope (`req-github-core-run-configuration`):
+    there is no fixed ref to fall back on, because a fallback would quietly run one configuration
+    with another account's credential. Raises `SecretValidationError`, so every caller that
+    already handles an unusable credential handles this the same way.
+    """
+    scope, sep, key = (secret_ref or "").partition(":")
+    if not sep or not scope or not key:
+        raise SecretValidationError(
+            "the github_core run configuration names no envelope: set its secret_ref to the "
+            "`github_core:<key>` envelope the run should use (req-github-core-run-configuration)"
+        )
+    if scope != _ENVELOPE_SCOPE:
+        # Core refuses this first (req-tap-cares-runconfig-credential-7: a component names only its
+        # own plugin scope, and these collectors declare no SECRET_SCOPES); checked again here so
+        # the collector never opens another plugin's envelope whatever path reaches it.
+        raise SecretValidationError(
+            f"the github_core run configuration names an envelope of scope {scope!r}; it may name only "
+            f"`{_ENVELOPE_SCOPE}:<key>` (req-github-core-run-configuration)"
+        )
+    return SecretRef(scope=scope, key=key)
+
+
+def resolve_github_secret(ref: SecretRef) -> Secret:
     """Resolve and validate the collector secret, whichever kind was placed.
 
     Dispatches on the envelope's own `kind` and validates against that kind's schema. An unknown
     kind is refused by name rather than by schema failure: "kind 'github_oauth' is not one this
-    collector accepts" is a fixable message, where a wall of schema errors is not.
+    collector accepts" is a fixable message, where a wall of schema errors is not. An envelope that
+    still carries a field github_core 0.16 moved to the run configuration is refused naming the
+    field and where it went, before the schema says the same thing less helpfully.
 
-    Raises `SecretNotFoundError` (missing) or `SecretValidationError` (unsupported kind / bad
-    `data` shape) from the secrets subsystem.
+    Raises `SecretNotFoundError` (missing) or `SecretValidationError` (unsupported kind, a moved
+    field, bad `data` shape) from the secrets subsystem.
     """
     secret = resolve_secret(ref)
     schema = SCHEMA_BY_KIND.get(secret.kind)
@@ -362,26 +328,19 @@ def resolve_github_secret(ref: SecretRef = GITHUB_SECRET_REF) -> Secret:
             f"Secret {secret.ref.qualified!r} has kind {secret.kind!r}; github_core accepts "
             f"{' or '.join(sorted(SCHEMA_BY_KIND))}."
         )
+    moved = [field for field in MOVED_TO_RUN_CONFIGURATION if field in (secret.data or {})]
+    if moved:
+        raise SecretValidationError(
+            f"Secret {secret.ref.qualified!r} carries {', '.join(repr(f) for f in moved)}, which github_core "
+            "0.16 moved to the collector's run configuration ("
+            + ", ".join(f"{f} -> {MOVED_TO_RUN_CONFIGURATION[f]}" for f in moved)
+            + "). Remove them from the envelope and set them on the configuration; the envelope keeps only the "
+            "credential and api_base_url (req-github-core-run-configuration)."
+        )
     require_secret_kind(secret, secret.kind, data_schema=schema)
     return secret
-
-
-def collection_owner(data: dict[str, Any]) -> str | None:
-    """The account scope (`owner`) if the envelope declares one, else None (repos-only form)."""
-    owner = data.get("owner")
-    return str(owner) if owner else None
-
-
-def explicit_repos(data: dict[str, Any]) -> list[str]:
-    """The envelope's explicit `owner/repo` list — the scope, or the filter, depending on `owner`."""
-    return [str(r) for r in (data.get("repos") or [])]
 
 
 def api_base_url(data: dict[str, Any]) -> str:
     """Return the API base URL with the documented default applied."""
     return data.get("api_base_url") or "https://api.github.com"
-
-
-def initial_run_limit(data: dict[str, Any]) -> int:
-    """Return the initial-run seed limit with the documented default applied."""
-    return int(data.get("initial_run_limit") or 10)

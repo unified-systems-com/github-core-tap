@@ -28,7 +28,7 @@ from tap_plugin.github_core.collectors.sbom_attestation_collector.verifier impor
 )
 from tap_plugin.github_core.sbom_vulnerabilities import SbomVulnerabilityResult
 
-from .sbom_attestation_support import DIGEST, IMAGE, TRUST_LIST, CountingLister, RecordedVerifier, recorded_results
+from .sbom_attestation_support import DIGEST, IMAGE, TRUST_LIST, CountingLister, RecordedVerifier, recorded_results, sbom_settings
 from .sbom_attestation_support import grift_content as _content
 
 SIGNERS = cfg.load_trusted_signers(TRUST_LIST)
@@ -122,16 +122,14 @@ class TestConfigVerifierKey:
     """req-github-core-sbom-attestations-12"""
 
     def _config(self, **over: Any) -> cfg.SbomAttestationConfig:
-        base = {
-            "_description": "test",
-            "format": cfg.CONFIG_FORMAT,
-            "trusted_signers_path": str(TRUST_LIST),
-            "subjects": [{"_description": "tap-web", "image": IMAGE, "digest": DIGEST}],
-        }
-        return cfg.parse_config({**base, **over})
+        return cfg.parse_config(sbom_settings(**over))
 
-    def test_the_default_is_sigstore_core(self):
-        assert self._config().verifier == "sigstore_core"
+    def test_sigstore_core_can_be_selected_and_nothing_is_defaulted(self):
+        assert self._config(verifier="sigstore_core").verifier == "sigstore_core"
+        settings = sbom_settings()
+        del settings["verifier"]
+        with pytest.raises(ConfigError, match="verifier"):
+            cfg.parse_config(settings)
 
     def test_gh_can_be_selected(self):
         assert self._config(verifier="gh").verifier == "gh"
@@ -232,14 +230,7 @@ class TestSigstoreCoreVerifier:
         assert result.items == [] and "bundle_parse" in result.note
 
     def test_the_pipeline_reads_the_same_revisions_as_it_does_from_the_recorded_gh_output(self):
-        config = cfg.parse_config(
-            {
-                "_description": "t",
-                "format": cfg.CONFIG_FORMAT,
-                "trusted_signers_path": str(TRUST_LIST),
-                "subjects": [{"_description": "tap-web", "image": IMAGE, "digest": DIGEST}],
-            }
-        )
+        config = cfg.parse_config(sbom_settings())
         verifier, _ = _verifier()
         lister = CountingLister({DIGEST: 2})
         mine = run_pipeline(config, SIGNERS, verifier, lister)

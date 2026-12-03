@@ -13,10 +13,13 @@ GitHub Actions deployment-plumbing models and the GitHub collector — account-s
   `github_actions_run`, `github_actions_job`, `github_runner`
 - Six v0 edge types: `OWNS_REPO`, `DEFINES_WORKFLOW`, `EXECUTES_WORKFLOW`,
   `RUNS_JOB`, `EXECUTED_ON_RUNNER`, `REFERENCES_RESOURCE`
-- `github_pat` secret kind (PAT credential validation)
+- `github` secret kind (an App and/or a PAT, plus `api_base_url`; the legacy `github_pat` and
+  `github_app` kinds still validate). The envelope holds the credential only.
 - `GitHubCollector` — `CollectorBase` subclass; two-phase run (collection +
-  link enrichment) against the configured scope: `owner` (enumerated; `repos` as an
-  optional include-filter) or a `repos`-only list (`req-github-core-org-scope`)
+  link enrichment) against the scope its run configuration names: `owner` (enumerated, with
+  `repos` as an optional include-filter) or a `repos`-only list (`req-github-core-org-scope`,
+  `req-github-core-run-configuration`). The plugin seeds no configuration; create one (editor,
+  API or a boot profile `configurations` entry) before the collector can run.
 - Workflow YAML parser (`.github/workflows/*.yml|*.yaml`) using `PyYAML`
 
 ## What This Plugin Does Not Own
@@ -34,7 +37,8 @@ GitHub Actions deployment-plumbing models and the GitHub collector — account-s
 
 - **git-serious** (`unified-systems-com`, account scope) — the product that pulls this plugin
   toward org-level collection; see `req-github-core-org-scope`.
-- `notgeorge/samsite` (repo-list scope) — the original demo target, still supported unchanged.
+- `notgeorge/samsite` (repo-list scope) — the original demo target, still supported as a
+  `by: repositories` run configuration (until 0.16, the envelope's `repos`).
 
 ## Read First
 

@@ -6,7 +6,7 @@
 - **Display name:** TAP GitHub Core
 - **Collector:** `GitHubCollector` — `CollectorBase` subclass; two-phase run (collection + enrichment). See `req-github-core-collector` and `req-github-core-grid-links`.
 - **Secret kind:** `github_pat` — Personal Access Token. See `req-github-core-secret`.
-- **v0 target:** `notgeorge/samsite` (configured via the secret's `repos` array).
+- **v0 target:** `notgeorge/samsite` (configured as the collector's run configuration scope; until 0.16 the secret's `repos` array). See `req-github-core-run-configuration`.
 - **Repo shape:** In-tree under `plugins/github_core/` for v0. No standalone git repo or submodule; may be split later if external consumers appear.
 - **Default dimensions** (see `req-github-core-dimensions`):
   - `git.host = "github.com"` on all plugin-owned nodes and edges, and on every neutral `git_core` node this plugin mints
@@ -70,7 +70,7 @@ surface and takes only the Actions plumbing path needed for samsite.
 | --- | --- | :---: | --- |
 | req-github-core-scope | [Plugin Scope](#plugin-scope) | Implemented | Actions plumbing for a configured scope: an account (org/user, enumerated — `req-github-core-org-scope`) or an explicit repo list |
 | req-github-core-app-auth | [GitHub App Authentication](#github-app-authentication) | In Development | 2026-08-27: the App is the product credential — its permissions are DERIVED from the collection manifest, it is created per-instance from a manifest so the operator holds their own key, and two surfaces git-serious needs are App-only (organization PAT grants, installed Apps) |
-| req-github-core-org-scope | [Account Scope](#account-scope) | Implemented | 2026-08-26 (pulled by git-serious): the envelope names an `owner`; the collector enumerates its repositories (org, user fallback), `repos` becomes an optional include-filter, and the run records the enumeration incl. walk completeness. Repos-only envelopes remain valid as the degenerate run config |
+| req-github-core-org-scope | [Account Scope](#account-scope) | Implemented | 2026-08-26 (pulled by git-serious): the scope names an `owner` (the run configuration's since 0.16, the envelope's before); the collector enumerates its repositories (org, user fallback), `repos` becomes an optional include-filter, and the run records the enumeration incl. walk completeness. Repos-only envelopes remain valid as the degenerate run config |
 | req-github-core-models | [Model Set](#model-set) | Implemented | account/repo/workflow/run/job/runner (0001) + synthesized `github_platform` (0002) — seven tables. `oidc_issuer` was extracted to the `identity_core` substrate plugin (dropped here in 0004); github still mints the issuer node via `identity_core.issuer`. |
 | req-github-core-rule-suites | [Rule Suites — Who Actually Bypassed](#rule-suites--who-actually-bypassed) | In Development | 2026-08-28 (settled empirically): enumeration of bypass ACTORS has a documented write-access ceiling, but rule suites answer the adjacent question — who actually bypassed a gate — and return 200 to a read-only App with actor names. Detection where enumeration is refused. |
 | req-github-core-releases | [Releases — The First Output](#releases--the-first-output) | In Development | 2026-09-02 (github-core#31): `github_release` from the config-layer GraphQL query at no extra request, keyed on `owner/repo` + release id; `PUBLISHES_RELEASE` containment, `TARGETS_REF` onto the tag, and a DERIVED `BUILDS_RELEASE` whose `match_kind` labels its own evidence. Three states on the repository node (`outputs_observability`). |
@@ -89,7 +89,8 @@ surface and takes only the Actions plumbing path needed for samsite.
 | req-github-core-settings | [Settings — Organization, Repository, Environment](#settings--organization-repository-environment) | Implemented | 2026-09-11 (github-core#110, the BloodHound parity pass): the policy blocks GitHub already returns — org 2FA / default permission / member privileges / security defaults / Actions policy, repository forking / archive / merge / security settings, environment reviewers / admin bypass / branch policy — copied verbatim into `configuration` with a three-state observability marker beside each surface. No new types; 20 of the 87 BloodHound saved queries become field filters. Live done-test 2026-09-11 on the demo grid: org `observed` (39 keys, 2FA on, default permission none, Actions policy `selected`), 25/25 repositories and 18/18 environments `observed` |
 | req-github-core-app | [GitHub Apps](#github-apps) | Implemented | Generic `github_app` type + `ENABLED_ON_REPOSITORY` edge; Dependabot detected from the synthetic Actions entry and reclassified at collection time |
 | req-github-core-dimensions | [Dimension Strategy](#dimension-strategy) | Implemented | All four dimensions emitted: platform on every node/edge, repo on collector envelopes, surface on Actions models, observation on runs/jobs |
-| req-github-core-secret | [Collector Secret Kinds](#collector-secret-kinds) | Implemented | One `github` envelope carrying an App and/or a read-only token, additionalProperties: false; legacy kinds fold forward |
+| req-github-core-secret | [Collector Secret Kinds](#collector-secret-kinds) | Implemented | One `github` envelope carrying an App and/or a read-only token and its `api_base_url`, additionalProperties: false; legacy kinds fold forward; the scope and run limit are refused (they moved to the run configuration) |
+| req-github-core-run-configuration | [Run Configuration](#run-configuration) | Implemented | 2026-12-03 (George, cares-config Q48): both collectors declare a `CONFIG_SCHEMA`; the scope, the initial run limit and the SBOM subjects move out of the envelope and the SBOM settings file into the run configuration; each configuration names its envelope in `secret_ref`; the 0.15 `not_configurable` seeds are deleted and none is seeded |
 | req-github-core-collector | [Collector Runtime](#collector-runtime) | Implemented | Two-phase run + degraded-runner + no-delete + single-attempt + incremental + non-terminal refresh + empty-body-404 retry + per-run-/jobs degrade |
 | req-github-core-manifests | [Collection And Link Manifests](#collection-and-link-manifests) | Implemented | Two manifests + JSON Schemas, validated at load; link manifest is data-driven |
 | req-github-core-workflow-parse | [Workflow File Parsing](#workflow-file-parsing) | Implemented | YAML parse + raw retention + in-memory fetch + scope-bound ref extraction + local-action detection |
@@ -122,7 +123,7 @@ surface; those arrive as further manifest sources behind the same scope.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-github-core-scope-1 | Target Scope | Implemented | The collector target is configured in the `github_pat` envelope: an `owner` (account scope, enumerated) and/or an explicit `repos` list. | Was `notgeorge/samsite` by repo list; account scope added 2026-08-26 (`req-github-core-org-scope`). |
+| req-github-core-scope-1 | Target Scope | Implemented | The collector target is configured in its run configuration's `settings.scope`: an `owner` (account scope, enumerated), an `owner` with an explicit `repos` filter, or an explicit `repos` list alone. | Was `notgeorge/samsite` by repo list; account scope added 2026-08-26 (`req-github-core-org-scope`); moved from the envelope to the run configuration in 0.16 (`req-github-core-run-configuration`). |
 | req-github-core-scope-2 | Actions Plumbing Focus | Implemented | v0 focuses on repository, workflow, run, job, and runner data needed to explain deployment flow. | Variables and secret references are deferred (`req-github-core-backlog-references`). |
 | req-github-core-scope-3 | No Broad Introspection | Implemented | Full GitHub account/org/repo introspection is deferred. | Collector touches only the documented endpoints; no broad walk. |
 
@@ -168,7 +169,7 @@ OpenSSL the FIPS posture validates (`spec-fips.md`); no JWT library is introduce
 | req-github-core-app-auth-4 | Operator Holds The Key | In Development | Creation happens on the operator's machine; the private key is written to their secret store at `0600` and never printed, logged, or transmitted. The instance never writes a credential. | Enforced by the read-only secrets mount, not only by convention. |
 | req-github-core-app-auth-5 | Host Flow Is Stdlib-Only | Implemented | The creation flow runs outside the container and imports only the standard library, per the `tap/git_invocation.py` discipline. The verification half additionally needs `cryptography`, and path-imports the SAME `app_jwt.py` the collector uses rather than carrying its own copy — so the credential it proves is minted the way the collector will mint it. | Asserted by test, including that `verify_app.py` defines no `mint_jwt` of its own and that neither script defines a `normalize_credentials` of its own — the envelope fold (`credential_shape.py`, stdlib-only) is path-loaded the same way (github-core#25). |
 | req-github-core-app-auth-6 | Redirect Is State-Checked | Implemented | The manifest carries a random `state`; a redirect whose state does not match is refused and no exchange is attempted. | |
-| req-github-core-app-auth-7 | Token Lifecycle | Implemented | The private key signs a JWT (≤10 min) exchanged for an installation token (~1 h). The token is held on the auth INSTANCE — never at module or class scope — and the envelope's `owner` selects which installation to mint for; an App installed into several accounts with no `owner` is refused rather than guessed at. | The failure mode is cross-account leakage that produces plausible results, which is why the ambiguous case raises instead of taking the first installation. |
+| req-github-core-app-auth-7 | Token Lifecycle | Implemented | The private key signs a JWT (≤10 min) exchanged for an installation token (~1 h). The token is held on the auth INSTANCE — never at module or class scope — and the run configuration's `owner` (`settings.scope.owner`; the envelope's until 0.16) selects which installation to mint for; an App installed into several accounts with no `owner` is refused rather than guessed at. | The failure mode is cross-account leakage that produces plausible results, which is why the ambiguous case raises instead of taking the first installation. |
 | req-github-core-app-auth-8 | No Webhook By Default | Implemented | The generated App subscribes to no events and declares no webhook. Receiving events is a separate capability decision. | `tap_cares`'s receiver half is not yet built. |
 | req-github-core-app-auth-9 | Verified Before Trusted | In Development | A placed credential is proven end-to-end — key → JWT → installation → token → one probe per reachable surface — before the collector relies on it. | `skills/create-github-app/verify_app.py`. Reads the envelope through the collector's own fold, so the combined `github` kind `create_app.py` writes verifies; until github-core#25 the script kept a private `kind == "github_app"` check and refused every placed credential with "nothing to verify" — a verifier that passed by never looking. Regression pinned in `tests/test_credential_shape.py`. |
 | req-github-core-app-auth-10 | Public Apps Rejected | Implemented | The per-instance model never marks an App public; a public App implies a hosted, centralized deployment that routes adopters' data through our infrastructure. | The flag exists only to keep the shape describable. |
@@ -208,8 +209,8 @@ Two edges laid while the surface is open:
 | req-github-core-org-scope-1 | Account Enumeration | Implemented | With `owner` set, the collector enumerates the account's repositories (org endpoint, user fallback on 404) and collects each. | `GithubCollector._resolve_repos`; manifest source `owner_repos`. |
 | req-github-core-org-scope-2 | Repos As Filter | Implemented | With `owner` and `repos` both set, only enumerated repositories named in `repos` are collected; names not found under the owner are recorded as `SCOPE_FILTER_UNMATCHED` warnings, not errors. | |
 | req-github-core-org-scope-3 | Enumeration Recorded | Implemented | The run records `SCOPE_ENUMERATED` with owner, account kind, enumerated/collecting counts, filter flag, and walk completeness; an incomplete walk is labelled, never silently treated as complete. | `GithubClient.last_walk_complete`; batch dimensions carry `github.owner`. |
-| req-github-core-org-scope-4 | Degenerate Repo List | Implemented | A `repos`-only envelope (no `owner`) collects exactly that list through the same run path with no enumeration. | Existing samsite envelopes keep working unchanged. |
-| req-github-core-org-scope-5 | Scope Self-Test | Implemented | `self_test()` proves the PAT can enumerate the owner (`GITHUB_OWNER_ACCESS:<owner>`, one bounded listing walk) and still probes each explicit repo individually. | |
+| req-github-core-org-scope-4 | Degenerate Repo List | Implemented | A `by: repositories` scope (no `owner`) collects exactly that list through the same run path with no enumeration. | Was a `repos`-only envelope until 0.16; samsite's scope moves to its configuration. |
+| req-github-core-org-scope-5 | Scope Self-Test | Implemented | `self_test(config)` proves the credential can enumerate the configured owner (`GITHUB_OWNER_ACCESS:<owner>`, one bounded listing walk) and still probes each explicit repo individually. | |
 | req-github-core-org-scope-6 | Source Permissions Declared | Implemented | Every collection-manifest source carries a `permission` naming the fine-grained PAT permission it needs; the schema admits the field and the provisioning skill derives the least-privilege set from it. | |
 
 ### Model Set
@@ -1674,17 +1675,19 @@ established TAP convention — kind names describe the credential type itself,
 not the owning plugin. See `plugins/aws_core/specs/spec-aws-core-secrets.md`
 for the `aws_static_access_key` precedent.
 
-Data fields:
+Data fields (the `github_pat` kind; the `github` kind carries the same credential in a `pat` block
+and/or an `app` block, see `req-github-core-app-auth`):
 
 | Field | Required | Default | Meaning |
 | --- | :---: | --- | --- |
 | `token` | Yes |  | GitHub PAT. Secret material; never logged or stored on grid. |
-| `api_base_url` | No | `https://api.github.com` | GitHub API base URL. Rides with the credential because GitHub Enterprise Server (GHES) tenants have different base URLs and different PATs. |
-| `owner` | One of `owner`/`repos` |  | Login of the organization or user whose repositories are the scope. The collector enumerates them (`/orgs/{owner}/repos`, `/users/{owner}/repos` on 404). |
-| `repos` | One of `owner`/`repos` |  | Explicit `owner/repo` targets. With `owner`: an include-filter over the enumeration. Without: the scope itself (the legacy/degenerate form, e.g. `["notgeorge/samsite"]`). |
-| `initial_run_limit` | No | `10` | Number of latest workflow runs to seed on first collection. |
+| `api_base_url` | No | `https://api.github.com` | GitHub API base URL. Rides with the credential because GitHub Enterprise Server (GHES) tenants have different base URLs and different PATs: it is what a liveness check needs to reach GitHub. |
 
-GitHub App authentication is future work.
+Since 0.16 the envelope holds the credential and `api_base_url` and nothing else
+(`req-github-core-run-configuration`, under core's destination rule). `owner`, `repos` and
+`initial_run_limit` moved to the run configuration; each is declared in all three kind schemas as a
+property no value satisfies, so an envelope that still carries one fails validation at that field,
+and `resolve_github_secret` refuses it first with a message naming the field and where it went.
 
 #### Pruned Knobs (Behavioral Decisions)
 
@@ -1706,21 +1709,12 @@ earned their keep:
   explicit kill-switch adds no value beyond what the resolver's no-match
   behavior already covers.
 
-#### Credential vs Behavior Separation (Future Concern)
+#### Credential vs Behavior Separation (Done In 0.16)
 
-Mixing credential material and behavioral knobs on the same secret couples
-PAT rotation to operational config — rotating a token means re-typing or
-copy-preserving the knobs. For v0 the cost is small (one operator, one
-behavioral knob, rare rotation), so the secret carries both. Re-evaluate
-when *either*:
-
-- the behavioral knob set grows past two or three flags, *or*
-- the rotation cost actually bites (multiple operators rotating, or knobs
-  that operators want to change without touching the credential).
-
-The likely landing place is the same hypothetical on-grid plugin-config
-model the `feedback_no_plugin_config_in_core_infra` memory item points at.
-Do not pre-build it; wait for the trigger.
+Mixing credential material and behavioral knobs on the same secret coupled
+PAT rotation to operational config. v0 accepted that cost until core shipped
+a place for settings. Core's run configurations (TAP 0.6) are that place, and
+0.16 moved the scope and the run limit there (`req-github-core-run-configuration`).
 
 #### Acceptance Criteria
 
@@ -1730,9 +1724,79 @@ Do not pre-build it; wait for the trigger.
 | req-github-core-secret-3 | Legacy Kinds Fold Forward | Implemented | `github_pat` and `github_app` envelopes still validate and are folded into the current shape by one `normalize_credentials` function, so nothing above the auth seam branches on which kind arrived. | samsite's shipped record declares `github_pat`; breaking its boot to tidy a kind name would be a poor trade. Transition support, not a permanent second path. The fold is `collectors/github_collector/credential_shape.py` — stdlib-only so the host-side skill scripts path-load the SAME function (github-core#25); `secret.py` re-exports it. |
 | req-github-core-secret-4 | Placement Merges, Never Overwrites | Implemented | The App-creation flow writes into the envelope's `app` slot and carries any existing `pat` block (or legacy bare `token`) forward, saying so; the previous file is still copied aside. | Without it, standing up an App on an instance that already had a token would destroy the token silently, and the operator would meet it as a permanently blank column rather than an error. |
 | req-github-core-secret-2 | Plugin Owns Schema | Implemented | `github_core` ships and validates the JSON Schema for both kinds, strictly (`additionalProperties: false`), so a PAT pasted into a `github_app` envelope fails at load rather than at 401. | `GITHUB_PAT_SCHEMA` / `GITHUB_APP_SCHEMA` in `secret.py`; validated via `require_secret_kind`. |
-| req-github-core-secret-3 | Scope Fields | Implemented | The secret carries the collection scope: `data.owner` (account login) and/or `data.repos` (explicit `owner/repo` list — the filter when `owner` is present, the scope when it is not). At least one is required. | Schema `anyOf`; every field described (`GITHUB_PAT_SCHEMA`). Amended 2026-08-26. |
+| req-github-core-secret-3 | Scope Fields Moved | Implemented | The secret carries no collection scope: an envelope of any kind carrying `owner`, `repos` or `initial_run_limit` is refused, naming the field and its place in the run configuration. | Was the scope's home (amended 2026-08-26); moved 2026-12-03 (`req-github-core-run-configuration-3`). `MOVED_TO_RUN_CONFIGURATION` in `secret.py`. |
 | req-github-core-secret-4 | GitHub App Deferred | Proposed | GitHub App auth is deferred. | |
-| req-github-core-secret-5 | Minimal Knob Set | Implemented | The only behavioral knob is `initial_run_limit`; `collect_workflow_files`, `collect_runner_config`, and `collect_grid_links` are not data fields. | Schema is `additionalProperties: false`; the three pruned names trigger validation errors at load. |
+| req-github-core-secret-5 | Minimal Knob Set | Implemented | The envelope carries no behavioral knob: `initial_run_limit` is a run configuration setting, and `collect_workflow_files`, `collect_runner_config`, and `collect_grid_links` are not data fields anywhere. | Schema is `additionalProperties: false`; the three pruned names trigger validation errors at load. |
+
+### Run Configuration
+----
+RID: `req-github-core-run-configuration`
+
+Status: `Implemented`
+
+Ruled 2026-12-03 by George (cares-config Q48): both collectors are configurable, and every run
+setting leaves the credential envelope. Core's contract is
+`tap_cares/specs/spec-tap-cares-run-configuration.md` (TAP 0.6.4); this section is how github_core
+meets it.
+
+**The envelope keeps the credential and what a liveness check needs.** Core's destination rule
+(`req-tap-cares-runconfig-credential`) keeps in the envelope only what an envelope-only check needs
+to reach the destination host and prove the credential authenticates. For GitHub that is the
+credential (the `app` block, the `pat` block, or a legacy kind's fields) and `api_base_url`:
+
+| Envelope field | Stays or moves | Why |
+| --- | --- | --- |
+| `pat.token` (`token` in `github_pat`) | Stays | The credential. |
+| `app.app_id`, `app.private_key` (bare in `github_app`) | Stays | The credential: the key signs the JWT, `app_id` is its `iss`. |
+| `app.app_slug` | Stays | Part of the App credential's identity; not used for auth, carried so a run can name the App it ran as. |
+| `api_base_url` | Stays | The destination host: a GitHub Enterprise Server tenant has its own base URL and its own credential, and nothing can reach GitHub without it. |
+| `owner` | Moves to `settings.scope.owner` | Not needed to authenticate: an App proves its key with its JWT (`GET /app`) and a token with `GET /rate_limit`, neither naming an account. It selects which installation a run mints a token for, which is a choice of what to collect. |
+| `repos` | Moves to `settings.scope.repos` | The scope, or a filter over it. |
+| `initial_run_limit` | Moves to `settings.initial_run_limit` | How much a first run seeds. |
+
+The SBOM attestation collector's settings file beside the envelope moves too, into its own
+configuration.
+
+**Each configuration names its envelope.** A configuration's `secret_ref` (`github_core:<key>`)
+names the envelope; both collectors declare `SECRET_KINDS` (the three kinds of
+`req-github-core-secret`), so core validates the envelope against its kind's schema at run start.
+There is no fixed ref: `github_core:collector` is only the key the create-github-app skill writes.
+
+**What a boot profile seeds.** The plugin seeds no configurable configuration, because a scope
+names a real account and real images. A profile's `configurations` entry
+(`req-tap-cares-runconfig-boot`) for the GitHub Core collector:
+
+```json
+{
+  "entity_id": "<UUIDv7 minted once by the profile author>",
+  "collector": "github_core:github_core",
+  "name": "GitHub — acme",
+  "description": "Every repository of the acme organization.",
+  "secret": "github_core:collector",
+  "enabled": true,
+  "settings": {
+    "scope": {"by": "account", "owner": "acme"},
+    "initial_run_limit": 10
+  }
+}
+```
+
+`scope` is one of `{"by": "account", "owner"}`, `{"by": "account_repositories", "owner", "repos"}`
+or `{"by": "repositories", "repos"}`. For the SBOM attestation collector
+(`github_core:github_core_sbom_attestations`) the settings are `owner`, `trusted_signers_path`,
+`on_unverified_attestation`, `verifier`, `batch_name` and `subjects`, all required.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-github-core-run-configuration-1 | Declared Schemas | Implemented | `GithubCollector` and `SbomAttestationCollector` each declare a `CONFIG_SCHEMA` with an `$id`, `CONFIG_SCHEMA_VERSION = 1` and `SECRET_KINDS`, and registration accepts them (`assert_config_schema`): in the form-safe subset, with no secret-typed field, every setting required and none defaulted. | `run_settings.GITHUB_RUN_CONFIGURATION_SCHEMA`; `sbom_attestation_run_configuration.schema.json`. `tests/test_run_configuration.py`. |
+| req-github-core-run-configuration-2 | Settings From The Configuration | Implemented | A run reads its scope and initial run limit (or, for the SBOM collector, its subjects, trust list, verifier and owner) from `ctx.config.settings`, and its credential from the envelope `ctx.config.secret_ref` names; the App authenticates as the configured `owner`'s installation. Nothing is read from the envelope but the credential and `api_base_url`. | `tests/test_run_configuration.py`, `tests/test_reconcile_adoption.py`, `tests/test_sbom_attestation_collector_run.py`. |
+| req-github-core-run-configuration-3 | Moved Fields Refused | Implemented | An envelope of any accepted kind that still carries `owner`, `repos` or `initial_run_limit` is refused by `resolve_github_secret`, naming each field and where it went, and fails the kind's own schema at that field's path, so core's run-start envelope check refuses it too. It is never ignored. | `MOVED_TO_RUN_CONFIGURATION` in `secret.py`. `tests/test_run_configuration.py`. |
+| req-github-core-run-configuration-4 | No Envelope, No Run | Implemented | A configuration whose `secret_ref` is empty, or names a scope other than `github_core`, is refused by the collector's self-test and run; there is no fixed ref to fall back on. Core refuses the foreign scope first (`req-tap-cares-runconfig-credential-7`). | `configured_secret_ref` in `secret.py`. |
+| req-github-core-run-configuration-5 | The Old Seeds Are Deleted | Implemented | `grift/run-configuration.grift.json` seeds no configuration and deletes the two `not_configurable` configurations 0.15 seeded (a GRIFT `deletes` entry, `on_missing: ignore` because a fresh install never had them), under a new batch id so an upgraded grid runs it (`req-tap-cares-runconfig-mode-switch-1`). A schedule that targeted one fails loudly until it is retargeted. | `tests/test_run_configuration.py`. |
+| req-github-core-run-configuration-6 | Falsifiers Probe With The Run's Configuration | Implemented | The default falsifier session reads the configuration revision the run recorded on its lifecycle batch (`metadata.run_configuration.history_id`) and probes with that revision's envelope and owner; a batch that records none answers `UNDETERMINED`, never a guess. | `falsifiers.run_configuration_of`. `tests/test_run_configuration.py`. |
+| req-github-core-run-configuration-7 | Skill Scripts Follow | Implemented | `create_app.py` writes no scope into the envelope and prints the configuration to create; `verify_app.py` takes the account as `--owner` and refuses an App not installed there instead of verifying the first installation. | `skills/create-github-app/`. `tests/test_credential_shape.py`. |
 
 ### Collector Runtime
 ----
@@ -1741,8 +1805,9 @@ RID: `req-github-core-collector`
 Status: `Implemented`
 
 The collector is a standard `CollectorBase` subclass registered by
-`github_core`. It resolves one `github_pat` secret, validates its shape, and
-runs in two sequential phases per execution:
+`github_core`. It reads its run configuration's settings, resolves the
+envelope the configuration names, validates its shape, and runs in two
+sequential phases per execution:
 
 1. **Collection phase** — fetch GitHub data for each configured repo, assemble
    a GRIFT batch, submit via the run context's `ctx.submit_grift`. This is the main
@@ -1783,7 +1848,7 @@ Collection policy:
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
 | req-github-core-collector-1 | CollectorBase | Implemented | The collector subclasses `CollectorBase` and uses the normal `tap_cares` runtime. | `GithubCollector` registered via `register_collector(key="github_core")` in `apps.py`. |
-| req-github-core-collector-2 | First Run Seeds Ten | Implemented | Initial collection defaults to the latest 10 runs per repo. | Default from `initial_run_limit(data)` (returns 10 when absent); applied via `per_page` query + `[:run_limit]` slice. |
+| req-github-core-collector-2 | First Run Seeds The Configured Limit | Implemented | Initial collection seeds the latest `settings.initial_run_limit` runs per repo. The setting is required: there is no default to fall back to (10 is the conventional value). | Read from the run configuration (`GithubRunSettings.initial_run_limit`); applied via `per_page` query + `[:run_limit]` slice. Was an envelope field defaulting to 10 until 0.16. |
 | req-github-core-collector-3 | Incremental Later Runs | Implemented | Later runs collect runs created since the latest on-grid `run_started_at` for the repo via GitHub's `?created=>ISO` filter. First-ever population (no on-grid runs) falls back to the `initial_run_limit` cap. | `_fetch_run_window` in `collector.py`. Records an `INCREMENTAL_WINDOW` info per run showing the boundary timestamp. |
 | req-github-core-collector-4 | Non-Terminal Refresh | Implemented | Non-terminal prior runs (any `status` not in `_TERMINAL_RUN_STATUSES = {"completed"}`) are re-fetched on each collection via the single-run endpoint and re-emitted so OCC upserts pick up the terminal state. | `_fetch_non_terminal_refresh` in `collector.py`. Per-run 404 on the single-run endpoint graceful-degrades with a `RUN_NOT_FOUND` warn (mirrors the per-run /jobs degrade pattern). Terminal-set is enumerated explicitly so GitHub adding a new in-flight status (`waiting`/`pending`/etc.) is correctly treated as non-terminal until proven otherwise. |
 | req-github-core-collector-5 | Runner Permission Degrades | Implemented | Runner-config permission failures record warnings and do not abort run/job collection. | Collector catches `GithubAPIError.status == 403` on `/actions/runners` and emits a structured `RUNNER_CONFIG_FORBIDDEN` warn. |
@@ -1792,8 +1857,8 @@ Collection policy:
 | req-github-core-collector-8 | Single-Attempt v0 | Implemented | v0 does not model multiple run attempts; collector uses the default jobs endpoint returning the latest-attempt snapshot. | Uses `/runs/{run_id}/jobs` (no `/attempts/{n}/`). Multi-attempt tracking deferred to `req-github-core-backlog-run-attempts`. |
 | req-github-core-collector-9 | Empty-Body 404 Retry | Implemented | The HTTP client retries GitHub's intermittent empty-body 404 responses with exponential backoff (0.5s → 8s, up to 5 retries). Real 404s — carrying a JSON `{"message": "..."}` body — propagate immediately. | GitHub docs for `/actions/runs` and `/list-jobs-for-workflow-run` document only `200 - OK`. Secondary rate limits are documented to return 403/429, not 404. Empty-body 404 with valid `X-GitHub-Request-Id` is observed and undocumented; the body presence is the discriminator. See `api_client.py` module docstring for the evidence trail. |
 | req-github-core-collector-10 | Per-Run /jobs Graceful-Degrade | Implemented | When `/runs/{id}/jobs` returns a real (body-bearing) 404 for a specific run, the collector records a structured `RUN_JOBS_MISSING` warn including the response-body excerpt and continues with the next run rather than aborting the whole collection. | Mirrors `req-github-core-collector-5`'s degrade pattern for runner-config 403s. |
-| req-github-core-collector-11 | Operator-Facing Self-Test | Implemented | `GithubCollector.self_test()` runs four bounded readiness checks: GITHUB_SECRET_PRESENT (file exists), GITHUB_SECRET_VALID (schema validates), GITHUB_API_REACHABLE (`GET /rate_limit` within `SELF_TEST_LIVE_CHECK_TIMEOUT_SECONDS`), GITHUB_REPO_ACCESS (`GET /repos/{owner}/{repo}` per configured repo). | Per-repo specificity surfaces which repo(s) fail by name rather than a generic "collector run will fail." Empty-body-404 retry is intentionally disabled for self-test paths (`GithubClient(..., retry_empty_404=False)`) so real auth/access 404s surface immediately. Readiness ladder: UNCONFIGURED (secret missing) → MISCONFIGURED (schema fails) → ERROR (API unreachable or per-repo 404) → READY (all green). Account-scoped envelopes add `GITHUB_OWNER_ACCESS:<owner>` (req-github-core-org-scope-5). |
-| req-github-core-collector-12 | Not Configurable, One Run At A Time | Implemented | `GithubCollector` declares `RUN_CONFIGURATION = NOT_CONFIGURABLE` and both overlap booleans `False` (`req-tap-cares-runconfig-schema`, `req-tap-cares-runconfig-concurrency`), and `grift/run-configuration.grift.json` seeds its one `not_configurable` configuration with a `CONFIGURES` edge to `github_core:github_core` (`req-tap-cares-runconfig-seed-guard-2`). | TAP 0.6.0 reset. The account or repo scope still travels with the credential; moving it into a configurable run configuration is a later design. `tests/test_run_configuration.py`. |
+| req-github-core-collector-11 | Operator-Facing Self-Test | Implemented | `GithubCollector.self_test(config)` checks the configuration's settings (GITHUB_SETTINGS_VALID) and then runs four bounded readiness checks against the envelope its `secret_ref` names: GITHUB_SECRET_PRESENT (file exists), GITHUB_SECRET_VALID (schema validates), GITHUB_API_REACHABLE (`GET /rate_limit` within `SELF_TEST_LIVE_CHECK_TIMEOUT_SECONDS`), GITHUB_REPO_ACCESS (`GET /repos/{owner}/{repo}` per configured repo). | Per-repo specificity surfaces which repo(s) fail by name rather than a generic "collector run will fail." Empty-body-404 retry is intentionally disabled for self-test paths (`GithubClient(..., retry_empty_404=False)`) so real auth/access 404s surface immediately. Readiness ladder: UNCONFIGURED (secret missing) → MISCONFIGURED (schema fails) → ERROR (API unreachable or per-repo 404) → READY (all green). Account-scoped envelopes add `GITHUB_OWNER_ACCESS:<owner>` (req-github-core-org-scope-5). |
+| req-github-core-collector-12 | Configurable, One Run At A Time | Implemented | `GithubCollector` declares `CONFIG_SCHEMA` (version 1) and both overlap booleans `False` (`req-tap-cares-runconfig-schema`, `req-tap-cares-runconfig-concurrency`); the plugin seeds no configuration for it (`req-tap-cares-runconfig-seed-guard-2`). | TAP 0.6.0 reset declared it `NOT_CONFIGURABLE` with a seeded configuration; 0.16 made it configurable (`req-github-core-run-configuration`). `tests/test_run_configuration.py`. |
 
 ### Collection And Link Manifests
 ----
@@ -2219,11 +2284,11 @@ RID: `req-github-core-sbom-attestations`
 
 Status: `In Development`
 
-The collector `github_core_sbom_attestations` (`collectors/sbom_attestation_collector/`) is the caller `sbom_vulnerability_grift` was written for. For each image digest the operator's config names it asks the configured verifier (`sigstore_core` in process by default, `gh attestation verify` as the alternative) which CycloneDX attestations verify under each signer of the trust list, holds every answer to that list a second time, cuts the signed predicate bytes out of the DSSE payload, keeps the highest revision of each serial as current and the earlier ones as superseded, reads them with computing_core's verified parser, maps them with `sbom_vulnerability_grift` and submits the one GRIFT document through `CollectorBase.submit_grift` (default abort on rejection). The ruling is George's of 2026-10-19 (rampart-pg session, "yes for now").
+The collector `github_core_sbom_attestations` (`collectors/sbom_attestation_collector/`) is the caller `sbom_vulnerability_grift` was written for. For each image digest its run configuration names it asks the configured verifier (`sigstore_core` in process by default, `gh attestation verify` as the alternative) which CycloneDX attestations verify under each signer of the trust list, holds every answer to that list a second time, cuts the signed predicate bytes out of the DSSE payload, keeps the highest revision of each serial as current and the earlier ones as superseded, reads them with computing_core's verified parser, maps them with `sbom_vulnerability_grift` and submits the one GRIFT document through `CollectorBase.submit_grift` (default abort on rejection). The ruling is George's of 2026-10-19 (rampart-pg session, "yes for now").
 
 #### Implementation
 
-**Config, not code.** `<TAP_SECRETS_ROOT>/github_core/sbom_attestations.config.json`, validated by `sbom_attestation_config.schema.json` (a description on every field). It names `trusted_signers_path` (absolute, never defaulted) and `subjects[]`, each an `image` (`ghcr.io/<owner>/<name>`) and a `digest` (`sha256:<64 hex>`): a per-architecture manifest digest, because that is what CI signs. No image name is in the plugin. Image tags are not resolved: a tag is mutable, and the digests a deployment runs are a fact for a later change to supply (the inventory's `sbom_document.subject_digest` already records them). `on_unverified_attestation` is `warn` (default) or `abort`. The file is plugin-owned and off-grid beside the credential, which is how v0 configures plugins (AGENTS.md); `CollectorConfig` carries no per-instance configuration yet.
+**Config, not code.** The collector's run configuration (`req-github-core-run-configuration`), validated by `sbom_attestation_run_configuration.schema.json`, its `CONFIG_SCHEMA` (a description on every field, every field required). It names `owner` (the account whose attestations are read and, with an App credential, whose installation the run authenticates as), `trusted_signers_path` (absolute, never defaulted) and `subjects[]`, each an `image` (`ghcr.io/<owner>/<name>`) and a `digest` (`sha256:<64 hex>`): a per-architecture manifest digest, because that is what CI signs. No image name is in the plugin. Image tags are not resolved: a tag is mutable, and the digests a deployment runs are a fact for a later change to supply (the inventory's `sbom_document.subject_digest` already records them). `on_unverified_attestation` is `warn` or `abort`, `verifier` is `sigstore_core` or `gh`, and `batch_name` names the batch; none is defaulted. Until 0.16 these settings were an operator file beside the credential (`<TAP_SECRETS_ROOT>/github_core/sbom_attestations.config.json`, with `format` and `_description` keys and defaults for the last three); core's run configurations replaced it, and the file is no longer read.
 
 **The trust check, twice.** The verifier seam (`verifier.py`) returns the entries `gh attestation verify --format json` printed for one trust-list signer. `GhCliVerifier` runs the command tap's `sbom-vulnerability-evidence.yml` runs per signer, with `--cert-identity` the signer's exact `https://github.com/<repository>/<workflow_path>@<ref>`, `--cert-oidc-issuer https://token.actions.githubusercontent.com`, `--predicate-type https://cyclonedx.org/bom` and, where the entry pins one, `--signer-digest`. `attestations.check_item` then refuses any entry whose certificate identity is not exactly that signer's, whose issuer is not GitHub Actions, whose build signer digest differs from a pin, whose signed statement is not an in-toto CycloneDX statement for this subject digest, or whose parsed predicate is not the one in the signed payload. The trust list is the same default-deny file tap's own scripts read, restated here (`config.parse_trusted_signers`) because a plugin must not import tap's scripts: empty, unknown field, or an unpinned signer without the transitional marker is a refusal.
 
@@ -2241,7 +2306,7 @@ The collector `github_core_sbom_attestations` (`collectors/sbom_attestation_coll
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-github-core-sbom-attestations-1 | Declarative Config | In Development | The collector reads its subjects and the path of its trust list from a JSON file validated by a shipped JSON Schema with a description on every field; no image name is built in; an empty, unknown-field, relative-path, non-`ghcr.io`, malformed-digest or duplicate-digest config is refused. | `tests/test_sbom_attestation_collector.py::TestConfig`. |
+| req-github-core-sbom-attestations-1 | Declarative Config | In Development | The collector reads its subjects and the path of its trust list from its run configuration's settings, validated by its shipped `CONFIG_SCHEMA` with a description on every field; no image name is built in; empty, unknown-field, missing-field, relative-path, non-`ghcr.io`, malformed-digest or duplicate-digest settings are refused. | `tests/test_sbom_attestation_collector.py::TestConfig`. A JSON file beside the credential until 0.16. |
 | req-github-core-sbom-attestations-2 | Default-Deny Trust List | In Development | The trust list must be format `tap-sbom-trusted-signers/1`, non-empty, free of unknown fields and repeated ids or identities, and every unpinned signer marked transitional; anything else refuses the run. | `tests/test_sbom_attestation_collector.py::TestTrustList`; `tests/test_sbom_attestation_collector_run.py::test_a_trust_list_that_names_no_signer_aborts`. |
 | req-github-core-sbom-attestations-3 | Trust Check On Every Entry | In Development | An entry the verifier returns is accepted only if its certificate identity equals the signer's, its issuer is GitHub Actions, a pinned signer digest matches, its signed statement is a CycloneDX in-toto statement for this subject digest, and its parsed predicate equals the signed one; a malformed entry is a refusal, not a crash. | `tests/test_sbom_attestation_collector.py::TestTrustCheckOnEveryEntry`, against the recorded `gh` output of 2026-10-16. |
 | req-github-core-sbom-attestations-4 | Refuse Loud, Submit Nothing | In Development | Any refusal, unreadable signed document, subject with nothing verified, unusable config, credential or verifier stops the run with an error record and no `submit_grift` call; all subjects are examined and every refusal is reported together. | `tests/test_sbom_attestation_collector.py::TestPipelineLifecycle`; `tests/test_sbom_attestation_collector_run.py` (refusal, config, credential, `gh` missing). |
@@ -2251,12 +2316,12 @@ The collector `github_core_sbom_attestations` (`collectors/sbom_attestation_coll
 | req-github-core-sbom-attestations-8 | Unlisted Attestations Are Visible | In Development | The count GitHub lists is compared with the revisions verified; the surplus is recorded (or stops the run under `abort`) and never read; a listing that could not be read is unobserved, not zero, and a cut-short one says its count is a floor. | `tests/test_sbom_attestation_collector.py::TestPipelineLifecycle`; `tests/test_sbom_attestation_collector_run.py`. |
 | req-github-core-sbom-attestations-9 | Swappable Seams, Offline Tests | In Development | The verifier and the lister are injectable; the whole pipeline runs without Django, a socket or a process against the recorded `gh attestation verify` output, and yields the 94 findings and 27 vulnerabilities of revision 2. | `tests/test_sbom_attestation_collector.py::TestPipelineOnTheRecordedAttestations`; fixture `sbom-attestations-verify-tap-web-a9149a88.json.gz`. |
 | req-github-core-sbom-attestations-10 | The Command Is Tap's | In Development | `GhCliVerifier` runs `gh attestation verify oci://<image>@<digest> --owner ... --cert-identity <signer identity> --cert-oidc-issuer ... --predicate-type ... --format json [--signer-digest <pin>]` as a list (no shell), puts the token in the child environment only, passes no other inherited variable, scrubs the token from recorded output, and treats a non-list output or a missing `gh` as unavailable rather than as nothing verified. | `tests/test_sbom_attestation_collector.py::TestGhCliVerifier`. |
-| req-github-core-sbom-attestations-11 | One Batch Through submit_grift | In Development | A run submits one GRIFT document through the run context's `ctx.submit_grift` with the default `on_rejection`, declares one scope (`surface:sbom-attestations`), builds its credentials from the `github_core` collector envelope, never records the token, and closes the verifier it built. | `tests/test_sbom_attestation_collector_run.py`. |
-| req-github-core-sbom-attestations-12 | Verifier Chosen By Config | In Development | The config's `verifier` is `sigstore_core` (default) or `gh`; the collector builds the matching verifier from the collector credential and the self-test checks what that choice needs (`sigstore_core` importable, or `gh` on `PATH`). | `tests/test_sbom_attestation_collector.py::TestConfig`; `tests/test_sbom_attestation_collector_run.py`. |
+| req-github-core-sbom-attestations-11 | One Batch Through submit_grift | In Development | A run submits one GRIFT document through the run context's `ctx.submit_grift` with the default `on_rejection`, declares one scope (`surface:sbom-attestations`), builds its credentials from the envelope its configuration's `secret_ref` names (an App authenticating as the configured `owner`'s installation), never records the token, and closes the verifier it built. | `tests/test_sbom_attestation_collector_run.py`. |
+| req-github-core-sbom-attestations-12 | Verifier Chosen By Config | In Development | The configuration's `verifier` is `sigstore_core` or `gh`, chosen explicitly (no default since 0.16); the collector builds the matching verifier from the collector credential and the self-test checks what that choice needs (`sigstore_core` importable, or `gh` on `PATH`). | `tests/test_sbom_attestation_collector.py::TestConfig`; `tests/test_sbom_attestation_collector_run.py`. |
 | req-github-core-sbom-attestations-13 | Policy From The Trust List | In Development | `SigstoreCoreVerifier` builds each `sigstore_core` policy from the trust-list entry alone: GitHub Actions issuer, the entry's repository, its exact identity URI and, when pinned, its signer digest as the Build Signer Digest (never as the workflow SHA); a bundle is dropped, not trusted, when the policy or any check fails, and only a verifier that could not run is `VerifierUnavailable`. | `tests/test_sbom_attestation_collector.py::TestSigstoreCoreVerifier`. |
 | req-github-core-sbom-attestations-14 | Fetch Then Verify, Offline Tests | In Development | `GithubAttestationFetcher` reads the inline bundles of the listing endpoint (user fallback on 404, cut-short and bundle-less rows noted, a refusal unobserved) and caches per digest; the verifier, fetcher and `sigstore_core` entry points are injectable so the tests run with no socket. | `tests/test_sbom_attestation_collector.py::TestGithubAttestationFetcher`, `::TestSigstoreCoreVerifier`. |
 | req-github-core-sbom-attestations-15 | Real Bundles, Real Verifier | In Development | When `sigstore` and a `sigstore_core` carrying DSSE verification are installed, the recorded bundles of revisions 1 and 2 are verified with the real verifier under a vendored public-good trust root and flow through the pipeline to the same current revision and content digest as the recorded `gh` output; skipped otherwise. | `tests/test_sbom_attestation_sigstore_core.py`. |
-| req-github-core-sbom-attestations-16 | Not Configurable, One Run At A Time | Implemented | `SbomAttestationCollector` declares `RUN_CONFIGURATION = NOT_CONFIGURABLE` and both overlap booleans `False`, and `grift/run-configuration.grift.json` seeds its one `not_configurable` configuration with a `CONFIGURES` edge to `github_core:github_core_sbom_attestations`. | TAP 0.6.0 reset. The subjects and trust list are still read from the config file beside the credential; moving them into a configurable run configuration is a later design. `tests/test_run_configuration.py`. |
+| req-github-core-sbom-attestations-16 | Configurable, One Run At A Time | Implemented | `SbomAttestationCollector` declares `CONFIG_SCHEMA` (version 1) and both overlap booleans `False`; the plugin seeds no configuration for it. | TAP 0.6.0 reset declared it `NOT_CONFIGURABLE`; 0.16 made it configurable (`req-github-core-run-configuration`). `tests/test_run_configuration.py`. |
 
 ### Variables And Secret References (Backlog)
 ----

@@ -51,7 +51,7 @@ from tap_cares.registry import collector_registry
 from tap_cares.services import run_collection
 from tap_grid.models import Entity
 
-from .fake_estate import OWNER, REPO, Secret, config_repo, fake_rest, register
+from .fake_estate import OWNER, REPO, config_repo, fake_rest, register, serve_envelope
 
 #: The source objects one run over the shared fake estate observes, each named by the natural
 #: key its model declares. One row per model, so a declaration that cannot find its own row is
@@ -73,7 +73,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, collector: Collector | None = None) ->
     """
     collector = collector or register(GithubCollector)
     fake = fake_rest()
-    monkeypatch.setattr(collector_module, "resolve_github_secret", lambda *a, **k: Secret())
+    serve_envelope(monkeypatch, collector_module)
     monkeypatch.setattr(collector_module, "GithubClient", lambda **kw: fake)
     monkeypatch.setattr(GithubGraphQLClient, "fetch_config_layer", lambda self, login: ([config_repo()], []))
     monkeypatch.setattr(GithubGraphQLClient, "fetch_pull_request_layer", lambda self, login: ({}, []))

@@ -11,17 +11,25 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from tap_cares.collectors.config import CollectorConfig
 from tap_cares.run_context import CollectionContext
 from tap_cares.tests.fakes import fake_config
 
 
-def report_context(collector_class: type | None = None) -> CollectionContext:
-    """A real run context, as core builds one; read it back with `ctx.report.entries(level)`."""
+def report_context(collector_class: type | None = None, config: CollectorConfig | None = None) -> CollectionContext:
+    """A real run context, as core builds one; read it back with `ctx.report.entries(level)`.
+
+    `config` is the run configuration the context carries (`ctx.config`); a test that drives `run`
+    passes one built with `run_config_support.github_config`, since both collectors read their
+    settings from it. A helper-only test can leave it out.
+    """
     if collector_class is None:
         from tap_plugin.github_core.collectors.github_collector.collector import GithubCollector
 
         collector_class = GithubCollector
-    return CollectionContext(fake_config(), collector_class=collector_class, registry_key="github_core:github_core")
+    return CollectionContext(
+        config or fake_config(), collector_class=collector_class, registry_key="github_core:github_core"
+    )
 
 
 def _ignore(*args: Any, **kwargs: Any) -> None:
