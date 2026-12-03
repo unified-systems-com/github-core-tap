@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.2](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.1...v0.15.2) (2026-12-03)
+
+
+### Features
+
+* cut over both github_core collectors to the run report (tap[#1447](https://github.com/unified-systems-com/github-core-tap/issues/1447)) ([c9164ad](https://github.com/unified-systems-com/github-core-tap/commit/c9164ad3254bb8ae765914e154afe36dd2b8df89))
+* cut over to the run report (tap[#1447](https://github.com/unified-systems-com/github-core-tap/issues/1447)) ([d1f8220](https://github.com/unified-systems-com/github-core-tap/commit/d1f8220d21cecdd2259a3d9152e0a1d500b032fa))
+* require core v0.6.4, the run report's release ([4ff089f](https://github.com/unified-systems-com/github-core-tap/commit/4ff089fa23429f02e5571e66749bce53d774bd58))
+
 ## [0.15.1](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.0...v0.15.1) (2026-11-29)
 
 
