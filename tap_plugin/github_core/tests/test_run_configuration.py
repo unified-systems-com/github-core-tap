@@ -228,6 +228,12 @@ class TestMovedFieldsAreRefused:
         result = GithubCollector.self_test(github_config(account_settings(), secret_ref=""))
         assert result.status.value == "misconfigured"
 
+    def test_a_configuration_naming_another_plugins_envelope_is_refused(self, monkeypatch):
+        monkeypatch.setattr(secret_module, "resolve_secret", lambda ref: pytest.fail("no envelope may be resolved"))
+        with pytest.raises(SecretValidationError, match="scope 'other_plugin'"):
+            configured_secret_ref("other_plugin:collector")
+        assert configured_secret_ref("github_core:second_account").key == "second_account"
+
 
 # ---------------------------------------------------------------------------
 # Settings come from the configuration (req-github-core-run-configuration-2)

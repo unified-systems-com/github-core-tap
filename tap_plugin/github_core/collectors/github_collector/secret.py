@@ -280,6 +280,10 @@ class GithubCredentialError(Exception):
     """The collector's credential is missing or otherwise unusable."""
 
 
+#: The only envelope scope a github_core configuration may name: the plugin's own.
+_ENVELOPE_SCOPE = "github_core"
+
+
 def configured_secret_ref(secret_ref: str) -> SecretRef:
     """The envelope a run configuration names, as a `SecretRef`; refused when it names none.
 
@@ -293,6 +297,14 @@ def configured_secret_ref(secret_ref: str) -> SecretRef:
         raise SecretValidationError(
             "the github_core run configuration names no envelope: set its secret_ref to the "
             "`github_core:<key>` envelope the run should use (req-github-core-run-configuration)"
+        )
+    if scope != _ENVELOPE_SCOPE:
+        # Core refuses this first (req-tap-cares-runconfig-credential-7: a component names only its
+        # own plugin scope, and these collectors declare no SECRET_SCOPES); checked again here so
+        # the collector never opens another plugin's envelope whatever path reaches it.
+        raise SecretValidationError(
+            f"the github_core run configuration names an envelope of scope {scope!r}; it may name only "
+            f"`{_ENVELOPE_SCOPE}:<key>` (req-github-core-run-configuration)"
         )
     return SecretRef(scope=scope, key=key)
 
