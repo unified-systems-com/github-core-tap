@@ -1,7 +1,9 @@
-"""The collector's declarative config and the default-deny trust list it names (req-github-core-sbom-attestations-1, -2).
+"""The collector's run configuration and the default-deny trust list it names (req-github-core-sbom-attestations-1, -2).
 
-Both are validated before anything else happens. A file that cannot be read, does not validate, or names no
-subject and no signer is a ``ConfigError``: there is no "trust nothing and continue" state.
+Both are validated before anything else happens. Settings that do not validate, or a trust list that cannot be
+read, does not validate, or names no signer, are a ``ConfigError``: there is no "trust nothing and continue" state.
+The settings are the run configuration's (`req-github-core-run-configuration`); until github_core 0.16 they were an
+operator file beside the credential.
 """
 
 from __future__ import annotations
@@ -17,13 +19,18 @@ import jsonschema
 
 from .errors import ConfigError
 
-CONFIG_FORMAT: Final[str] = "github-core-sbom-attestations/1"
-#: The verifier choices the config may name (verifier.py): in-process sigstore_core, or the gh CLI.
+#: The verifier choices the settings may name (verifier.py): in-process sigstore_core, or the gh CLI.
 VERIFIERS: Final[tuple[str, ...]] = ("sigstore_core", "gh")
 TRUST_LIST_FORMAT: Final[str] = "tap-sbom-trusted-signers/1"
-SCHEMA_PATH: Final[Path] = Path(__file__).with_name("sbom_attestation_config.schema.json")
-#: The collector config file, beside the credential under TAP_SECRETS_ROOT/<scope>/.
-CONFIG_FILENAME: Final[str] = "sbom_attestations.config.json"
+#: The collector's CONFIG_SCHEMA, shipped as a file so an operator can read it.
+SCHEMA_PATH: Final[Path] = Path(__file__).with_name("sbom_attestation_run_configuration.schema.json")
+#: Raised when the schema shape changes; a change that needs one ships a CONFIG_MIGRATIONS step.
+SCHEMA_VERSION: Final[int] = 1
+
+
+def settings_schema() -> dict[str, Any]:
+    """The run configuration's settings schema (the collector's CONFIG_SCHEMA), freshly loaded."""
+    return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 _OWNER_REPO = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _WORKFLOW = re.compile(r"^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$")
@@ -65,11 +72,12 @@ class Subject:
 
 @dataclass(frozen=True)
 class SbomAttestationConfig:
+    owner: str
     trusted_signers_path: str
     subjects: tuple[Subject, ...]
-    on_unverified_attestation: str = "warn"
-    verifier: str = "sigstore_core"
-    batch_name: str = "SBOM vulnerabilities (verified attestations)"
+    on_unverified_attestation: str
+    verifier: str
+    batch_name: str
 
 
 def _read_json(path: str | Path, what: str) -> Any:
@@ -79,27 +87,28 @@ def _read_json(path: str | Path, what: str) -> Any:
         raise ConfigError(f"cannot read {what} at {path}: {type(exc).__name__}: {exc}") from exc
 
 
-def parse_config(document: Any) -> SbomAttestationConfig:
-    """Validate a config document against the shipped schema and return it typed."""
-    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+def parse_config(settings: Any) -> SbomAttestationConfig:
+    """Validate a run configuration's settings against the shipped schema and return them typed.
+
+    Every field is required by the schema, so nothing here fills one in.
+    """
     try:
-        jsonschema.validate(document, schema)
+        jsonschema.validate(settings, settings_schema())
     except jsonschema.ValidationError as exc:
-        raise ConfigError(f"the collector config does not validate: {exc.message} at {list(exc.absolute_path)}") from exc
-    subjects = tuple(Subject(image=s["image"], digest=s["digest"]) for s in document["subjects"])
+        raise ConfigError(
+            f"the run configuration's settings do not validate: {exc.message} at {list(exc.absolute_path)}"
+        ) from exc
+    subjects = tuple(Subject(image=s["image"], digest=s["digest"]) for s in settings["subjects"])
     if len({s.digest for s in subjects}) != len(subjects):
-        raise ConfigError("the collector config names the same digest twice")
+        raise ConfigError("the run configuration names the same digest twice")
     return SbomAttestationConfig(
-        trusted_signers_path=document["trusted_signers_path"],
+        owner=settings["owner"],
+        trusted_signers_path=settings["trusted_signers_path"],
         subjects=subjects,
-        on_unverified_attestation=document.get("on_unverified_attestation", "warn"),
-        verifier=document.get("verifier", "sigstore_core"),
-        batch_name=document.get("batch_name", SbomAttestationConfig.batch_name),
+        on_unverified_attestation=settings["on_unverified_attestation"],
+        verifier=settings["verifier"],
+        batch_name=settings["batch_name"],
     )
-
-
-def load_config(path: str | Path) -> SbomAttestationConfig:
-    return parse_config(_read_json(path, "the collector config"))
 
 
 def parse_trusted_signers(document: Any) -> tuple[TrustedSigner, ...]:

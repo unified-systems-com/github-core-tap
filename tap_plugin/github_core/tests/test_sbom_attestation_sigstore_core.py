@@ -29,7 +29,7 @@ from tap_plugin.github_core.collectors.sbom_attestation_collector.verifier impor
     SigstoreCoreVerifier,
 )
 
-from .sbom_attestation_support import DIGEST, IMAGE, TRUST_LIST, RecordedVerifier, recorded_results  # noqa: E402
+from .sbom_attestation_support import DIGEST, IMAGE, TRUST_LIST, RecordedVerifier, recorded_results, sbom_settings  # noqa: E402
 from .sbom_attestation_support import grift_content as _content  # noqa: E402
 
 ROOT = Path(__file__).parent / "fixtures" / "sigstore-public-good-trusted-root.json"
@@ -57,14 +57,7 @@ def _bundles():
 
 
 def _config():
-    return cfg.parse_config(
-        {
-            "_description": "t",
-            "format": cfg.CONFIG_FORMAT,
-            "trusted_signers_path": str(TRUST_LIST),
-            "subjects": [{"_description": "tap-web", "image": IMAGE, "digest": DIGEST}],
-        }
-    )
+    return cfg.parse_config(sbom_settings())
 
 
 def test_each_trust_list_entry_verifies_exactly_its_own_recorded_bundle():

@@ -114,8 +114,13 @@ expected. The page becomes meaningful after Step 6.
 
 ```bash
 scripts/dc exec -T web uv run python \
-  /app/_dev-plugins/github_core/tap_plugin/github_core/skills/create-github-app/verify_app.py
+  /app/_dev-plugins/github_core/tap_plugin/github_core/skills/create-github-app/verify_app.py \
+  --owner <observed-login>
 ```
+
+`--owner` is the account whose installation to verify. Since github_core 0.16 the envelope holds only
+the credential and its API base URL; the account is the collector's run configuration
+(`settings.scope.owner`), so name the same login the configuration will.
 
 This runs the whole chain the collector will run — key → JWT → installations → installation token →
 one probe per reachable surface — and prints what the credential can and cannot see, including the
@@ -123,6 +128,25 @@ App-only endpoints and whether ruleset bypass actors are visible. Signing uses `
 directly against the system OpenSSL the FIPS posture validates, so App auth adds no crypto provider.
 
 A permission that was granted but is unusable is worth discovering here rather than mid-collection.
+
+## Step 6b — Configure the collector
+
+The collector runs only through a run configuration, which names the envelope and the scope. A boot
+profile entry (or the editor) does it:
+
+```json
+{
+  "entity_id": "<a UUIDv7 you mint once>",
+  "collector": "github_core:github_core",
+  "name": "GitHub — <observed-login>",
+  "description": "Every repository of <observed-login>.",
+  "secret": "github_core:collector",
+  "enabled": true,
+  "settings": {"scope": {"by": "account", "owner": "<observed-login>"}, "initial_run_limit": 10}
+}
+```
+
+The schema is `collectors/github_collector/run_settings.py` (`req-github-core-run-configuration`).
 
 ## Step 7 — Record what was learned
 

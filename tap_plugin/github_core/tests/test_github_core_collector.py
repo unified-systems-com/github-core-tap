@@ -29,11 +29,10 @@ from tap_plugin.github_core.collectors.github_collector.secret import (
     GITHUB_PAT_SCHEMA,
     GITHUB_SCHEMA,
     api_base_url,
-    initial_run_limit,
 )
 from tap_plugin.github_core.tests.run_context_support import report_context
 
-from tap_cares.tests.fakes import fake_config
+from .run_config_support import account_settings, github_config, repos_settings
 
 from .envelopes import edge_to, envelope_key
 
@@ -210,38 +209,33 @@ class TestInstallationSelection:
 _APP = {"app_id": 1, "private_key": "-----BEGIN PEM-----"}
 
 
-class TestScopeRuleIsOneRuleForEveryKind:
-    """github-core#139: a repos-only scope was valid with a PAT alone or an App alone and
-    invalid the moment both were supplied. Any token we are given is a valid starting point;
-    the schema must say so once, for every kind."""
+class TestScopeIsTheConfigurationsForEveryKind:
+    """github-core#139 made a repos-only scope valid for every credential kind; since 0.16 no kind
+    carries a scope at all (req-github-core-run-configuration-3), and the repos-only form is the
+    configuration's `by: repositories` scope."""
 
     @pytest.mark.parametrize("kind_schema", [GITHUB_PAT_SCHEMA, GITHUB_APP_SCHEMA, GITHUB_SCHEMA])
-    def test_neither_owner_nor_repos_is_rejected_by_every_kind(self, kind_schema) -> None:
+    def test_a_credential_alone_is_a_whole_envelope_for_every_kind(self, kind_schema) -> None:
         credential = {"token": "ghp_x"} if kind_schema is GITHUB_PAT_SCHEMA else (_APP if kind_schema is GITHUB_APP_SCHEMA else {"pat": {"token": "ghp_x"}})
-        with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate(credential, kind_schema)
+        jsonschema.validate(credential, kind_schema)
 
-    def test_combined_kind_accepts_repos_only(self) -> None:
-        jsonschema.validate({"app": _APP, "pat": {"token": "ghp_x"}, "repos": ["notgeorge/samsite"]}, GITHUB_SCHEMA)
-        jsonschema.validate({"app": _APP, "repos": ["notgeorge/samsite"]}, GITHUB_SCHEMA)
-        jsonschema.validate({"pat": {"token": "ghp_x"}, "repos": ["notgeorge/samsite"]}, GITHUB_SCHEMA)
+    @pytest.mark.parametrize("kind_schema", [GITHUB_PAT_SCHEMA, GITHUB_APP_SCHEMA, GITHUB_SCHEMA])
+    def test_a_scope_in_the_envelope_is_refused_by_every_kind(self, kind_schema) -> None:
+        credential = {"token": "ghp_x"} if kind_schema is GITHUB_PAT_SCHEMA else (_APP if kind_schema is GITHUB_APP_SCHEMA else {"pat": {"token": "ghp_x"}})
+        for moved in ({"owner": "acme"}, {"repos": ["notgeorge/samsite"]}, {"initial_run_limit": 10}):
+            with pytest.raises(jsonschema.ValidationError):
+                jsonschema.validate({**credential, **moved}, kind_schema)
 
     def test_combined_kind_still_needs_a_credential(self) -> None:
         with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate({"owner": "acme", "repos": ["acme/x"]}, GITHUB_SCHEMA)
-
-    def test_combined_kind_owner_only_and_owner_with_filter_still_valid(self) -> None:
-        jsonschema.validate({"app": _APP, "owner": "acme"}, GITHUB_SCHEMA)
-        jsonschema.validate({"pat": {"token": "ghp_x"}, "owner": "acme", "repos": ["acme/x"]}, GITHUB_SCHEMA)
+            jsonschema.validate({"api_base_url": "https://api.github.com"}, GITHUB_SCHEMA)
 
     def test_combined_kind_without_owner_refuses_several_installations_before_collecting(self, monkeypatch) -> None:
-        """The relaxation is safe only because the runtime selector fails closed: a repos-only
-        envelope names no account, so an App installed into several accounts is refused rather
-        than guessed (auth.py `_mint_installation_token`). Proven here through the combined kind,
-        which the schema now admits — not only through the App-only kind the existing test uses."""
+        """A `by: repositories` configuration names no account, so an App installed into several
+        accounts is refused rather than guessed (auth.py `_mint_installation_token`)."""
         from tap_plugin.github_core.collectors.github_collector.auth import GithubAppAuthError, GithubAuth
 
-        auth = GithubAuth(kind="github", data={"app": _APP, "pat": {"token": "ghp_x"}, "repos": ["a/x"]}, api_base_url="https://api.github.com")
+        auth = GithubAuth(kind="github", data={"app": _APP, "pat": {"token": "ghp_x"}}, api_base_url="https://api.github.com", owner=None)
         monkeypatch.setattr(auth, "installations", lambda: [{"id": 1, "account": {"login": "a"}}, {"id": 2, "account": {"login": "b"}}])
         with pytest.raises(GithubAppAuthError, match="several installations"):
             auth.token()
@@ -249,7 +243,7 @@ class TestScopeRuleIsOneRuleForEveryKind:
     def test_combined_kind_without_owner_takes_the_one_unambiguous_installation(self, monkeypatch) -> None:
         from tap_plugin.github_core.collectors.github_collector.auth import GithubAuth
 
-        auth = GithubAuth(kind="github", data={"app": _APP, "pat": {"token": "ghp_x"}, "repos": ["a/x"]}, api_base_url="https://api.github.com")
+        auth = GithubAuth(kind="github", data={"app": _APP, "pat": {"token": "ghp_x"}}, api_base_url="https://api.github.com", owner=None)
         monkeypatch.setattr(auth, "installations", lambda: [{"id": 9, "account": {"login": "a"}}])
         monkeypatch.setattr(
             "tap_plugin.github_core.collectors.github_collector.auth.exchange_installation_token",
@@ -259,62 +253,35 @@ class TestScopeRuleIsOneRuleForEveryKind:
         assert auth.token() == "token-for-9"
         assert auth.installation["account"]["login"] == "a"
 
-    def test_the_scope_rule_is_derived_once(self) -> None:
-        """Three schemas, one `_SCOPE_ANY_OF` — the file already drifted once (its own comment)."""
+    def test_the_moved_fields_are_derived_once(self) -> None:
+        """Three schemas, one `MOVED_TO_RUN_CONFIGURATION` — a rule spelled three times drifts."""
         from tap_plugin.github_core.collectors.github_collector import secret as secret_mod
 
-        rule = secret_mod._SCOPE_ANY_OF
-        assert GITHUB_PAT_SCHEMA["anyOf"] is rule and GITHUB_APP_SCHEMA["anyOf"] is rule
-        assert any(clause.get("anyOf") is rule for clause in GITHUB_SCHEMA["allOf"])
+        for schema in (GITHUB_PAT_SCHEMA, GITHUB_APP_SCHEMA, GITHUB_SCHEMA):
+            for field in secret_mod.MOVED_TO_RUN_CONFIGURATION:
+                assert schema["properties"][field] is secret_mod._MOVED_PROPERTIES[field]
 
 
 class TestPATSchema:
     def test_minimal_valid_pat(self) -> None:
-        jsonschema.validate(
-            {"token": "ghp_x", "repos": ["notgeorge/samsite"]},
-            GITHUB_PAT_SCHEMA,
-        )
+        jsonschema.validate({"token": "ghp_x"}, GITHUB_PAT_SCHEMA)
 
     def test_pat_with_optional_fields(self) -> None:
         jsonschema.validate(
-            {
-                "token": "ghp_x",
-                "api_base_url": "https://github.enterprise.example/api/v3",
-                "repos": ["notgeorge/samsite", "notgeorge/another"],
-                "initial_run_limit": 25,
-            },
+            {"token": "ghp_x", "api_base_url": "https://github.enterprise.example/api/v3"},
             GITHUB_PAT_SCHEMA,
         )
 
     def test_pat_missing_token_rejected(self) -> None:
         with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate({"repos": ["notgeorge/samsite"]}, GITHUB_PAT_SCHEMA)
-
-    def test_pat_owner_only_valid(self) -> None:
-        """req-github-core-org-scope: an account scope needs no repo list."""
-        jsonschema.validate({"token": "ghp_x", "owner": "unified-systems-com"}, GITHUB_PAT_SCHEMA)
-
-    def test_pat_owner_with_repos_filter_valid(self) -> None:
-        jsonschema.validate(
-            {"token": "ghp_x", "owner": "unified-systems-com", "repos": ["unified-systems-com/tap"]},
-            GITHUB_PAT_SCHEMA,
-        )
-
-    def test_pat_neither_owner_nor_repos_rejected(self) -> None:
-        with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate({"token": "ghp_x"}, GITHUB_PAT_SCHEMA)
-
-    def test_pat_malformed_owner_rejected(self) -> None:
-        for bad in ("", "-leading", "has/slash", "trailing-"):
-            with pytest.raises(jsonschema.ValidationError):
-                jsonschema.validate({"token": "ghp_x", "owner": bad}, GITHUB_PAT_SCHEMA)
+            jsonschema.validate({"api_base_url": "https://api.github.com"}, GITHUB_PAT_SCHEMA)
 
     def test_pat_api_base_url_must_be_https_and_bare(self) -> None:
         """The value is interpolated into every request URL and handed to `urlopen`, which
         honours whatever scheme it is given. Constrained at the schema — where the value enters
         the system — rather than at each of the two clients that consume it."""
         for good in ("https://api.github.com", "https://ghe.example.com/api/v3"):
-            jsonschema.validate({"token": "ghp_x", "owner": "acme", "api_base_url": good}, GITHUB_PAT_SCHEMA)
+            jsonschema.validate({"token": "ghp_x", "api_base_url": good}, GITHUB_PAT_SCHEMA)
         for bad in (
             "http://api.github.com",       # PAT would travel in cleartext
             "file:///etc/passwd",          # urlopen reads local files
@@ -324,9 +291,7 @@ class TestPATSchema:
             "https://",                    # no host
         ):
             with pytest.raises(jsonschema.ValidationError):
-                jsonschema.validate(
-                    {"token": "ghp_x", "owner": "acme", "api_base_url": bad}, GITHUB_PAT_SCHEMA
-                )
+                jsonschema.validate({"token": "ghp_x", "api_base_url": bad}, GITHUB_PAT_SCHEMA)
 
     def test_every_schema_field_is_described(self) -> None:
         """House rule: JSON structures carry descriptions — top level and every property."""
@@ -334,26 +299,13 @@ class TestPATSchema:
         for name, prop in GITHUB_PAT_SCHEMA["properties"].items():
             assert prop.get("description"), f"{name} has no description"
 
-    def test_pat_empty_repos_rejected(self) -> None:
-        with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate({"token": "ghp_x", "repos": []}, GITHUB_PAT_SCHEMA)
-
-    def test_pat_malformed_repo_rejected(self) -> None:
-        with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate({"token": "ghp_x", "repos": ["just-a-name"]}, GITHUB_PAT_SCHEMA)
-
     def test_pat_extra_fields_rejected(self) -> None:
         with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate(
-                {"token": "ghp_x", "repos": ["a/b"], "collect_variables": True},
-                GITHUB_PAT_SCHEMA,
-            )
+            jsonschema.validate({"token": "ghp_x", "collect_variables": True}, GITHUB_PAT_SCHEMA)
 
-    def test_helpers_apply_defaults(self) -> None:
+    def test_api_base_url_helper_applies_its_documented_default(self) -> None:
         assert api_base_url({}) == "https://api.github.com"
-        assert initial_run_limit({}) == 10
         assert api_base_url({"api_base_url": "https://custom/"}) == "https://custom/"
-        assert initial_run_limit({"initial_run_limit": 50}) == 50
 
 
 class TestIdentity:
@@ -498,7 +450,7 @@ class TestSelfTest:
             raise SecretNotFoundError("github_core/collector secret not found")
 
         monkeypatch.setattr(mod, "resolve_github_secret", _raise)
-        result = mod.GithubCollector.self_test(fake_config())
+        result = mod.GithubCollector.self_test(github_config())
         assert result.status == "unconfigured"
         assert not result.runnable
         assert any(c.is_failure and c.code == "GITHUB_SECRET_PRESENT" for c in result.checks)
@@ -512,7 +464,7 @@ class TestSelfTest:
             raise SecretValidationError("bad shape: 'token' missing")
 
         monkeypatch.setattr(mod, "resolve_github_secret", _raise)
-        result = mod.GithubCollector.self_test(fake_config())
+        result = mod.GithubCollector.self_test(github_config())
         assert result.status == "misconfigured"
         assert any(c.is_failure and c.code == "GITHUB_SECRET_VALID" for c in result.checks)
 
@@ -530,7 +482,7 @@ class TestSelfTest:
                 ref=SecretRef(scope="github_core", key="collector"),
                 kind="github_pat",
                 description="test",
-                data={"token": "ghp_x", "repos": ["good/repo", "bad/repo"]},
+                data={"token": "ghp_x"},
                 source_path="/test",
                 metadata={},
             )
@@ -548,7 +500,7 @@ class TestSelfTest:
 
         monkeypatch.setattr(mod, "resolve_github_secret", _good_secret)
         monkeypatch.setattr(mod, "GithubClient", _StubClient)
-        result = mod.GithubCollector.self_test(fake_config())
+        result = mod.GithubCollector.self_test(github_config(repos_settings(["good/repo", "bad/repo"])))
         assert result.status == "error"
         codes = {c.code: c.is_failure for c in result.checks}
         assert codes["GITHUB_REPO_ACCESS:good/repo"] is False
@@ -704,7 +656,7 @@ class TestAccountScope:
         def _secret(_ref):
             return Secret(
                 ref=SecretRef(scope="github_core", key="collector"), kind="github_pat", description="t",
-                data={"token": "ghp_x", "owner": "o"}, source_path="/test", metadata={},
+                data={"token": "ghp_x"}, source_path="/test", metadata={},
             )
 
         calls: list[str] = []
@@ -725,7 +677,7 @@ class TestAccountScope:
 
         monkeypatch.setattr(mod, "resolve_github_secret", _secret)
         monkeypatch.setattr(mod, "GithubClient", _Stub)
-        result = mod.GithubCollector.self_test(fake_config())
+        result = mod.GithubCollector.self_test(github_config(account_settings("o")))
         assert result.runnable, [c.message for c in result.checks]
         codes = {c.code: c.is_failure for c in result.checks}
         assert codes["GITHUB_OWNER_ACCESS:o"] is False

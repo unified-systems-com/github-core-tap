@@ -34,7 +34,6 @@ from tap_plugin.github_core.models.pull_request import PullRequest
 from tap_plugin.github_core.models.status_check import StatusCheck
 from tap_plugin.identity_core.issuer import oidc_issuer_id, oidc_issuer_node_envelope
 
-from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors import (
     CollectorConfig,
     CollectorDocRef,
@@ -118,12 +117,16 @@ from .parser import (
     parse_workflow_yaml,
     secret_names_in,
 )
+from .run_settings import (
+    GITHUB_RUN_CONFIGURATION_SCHEMA,
+    SCHEMA_VERSION,
+    GithubSettingsError,
+    github_run_settings,
+)
 from .secret import (
-    GITHUB_SECRET_REF,
+    SCHEMA_BY_KIND,
     api_base_url,
-    collection_owner,
-    explicit_repos,
-    initial_run_limit,
+    configured_secret_ref,
     resolve_github_secret,
 )
 
@@ -134,6 +137,7 @@ _SITE_RUN_STARTED = "8fb5"
 #: Seam records (spec-github-core-reliability, req-…-observability): one site per code.
 _SEAM_SITES = {"RETRY": "f2d6", "PAGE_SIZE_REDUCED": "b800", "PARTIAL": "d9e2", "LAYER_DEGRADED": "4ca8", "TERMINAL": "695e", "RATE_LIMIT_LOW": "eacf", "RUN_BUDGET": "84fd", "INCOMPLETE_SURFACES": "06c1", "RUN_SKIPPED_CONCURRENT": "e33c", "UNANTICIPATED": "0002"}
 _SITE_ABORT_SECRET = "64be"
+_SITE_ABORT_SETTINGS = "51cb"
 _SITE_ABORT_API = "54ce"
 _SITE_REPO_DONE = "d98c"
 _SITE_RUNNER_DEGRADED = "b969"
@@ -614,12 +618,18 @@ class GithubCollector(CollectorBase):
     because GitHub's GraphQL API exposes no Actions executions.
     """
 
-    #: The run-configuration declaration core requires of every collector class (TAP 0.6.0,
-    #: req-tap-cares-runconfig-schema). Nothing is configurable per run today: the account or repo
-    #: scope travels with the credential, so the collector has exactly one configuration, the one
-    #: grift/run-configuration.grift.json seeds. One run at a time: two overlapping walks of the
-    #: same estate would race each other's falsification and completeness records.
-    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    #: The run configuration (req-github-core-run-configuration, req-tap-cares-runconfig-schema-1):
+    #: the collection scope and the initial run limit, read from `ctx.config.settings`. The plugin
+    #: seeds none — a scope names a real account, which no plugin can know — so an operator creates
+    #: one (editor, API or a boot profile `configurations` entry) before the collector can run.
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = GITHUB_RUN_CONFIGURATION_SCHEMA
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = SCHEMA_VERSION
+    #: The envelope kinds a configuration's `secret_ref` may name, each with its data schema; core
+    #: validates the envelope against it at run start (req-tap-cares-runconfig-credential-2).
+    SECRET_KINDS: ClassVar[dict[str, Any]] = dict(SCHEMA_BY_KIND)
+    #: One run at a time, within a configuration and across them: two overlapping walks of the
+    #: same estate would race each other's falsification and completeness records, and two
+    #: configurations may name the same account.
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
     OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
 
@@ -637,13 +647,15 @@ class GithubCollector(CollectorBase):
     def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
         """Operator-facing readiness check for the github_core collector.
 
-        Checks in order; each short-circuits the rest on failure with an actionable readiness
-        status:
-          1. GITHUB_SECRET_PRESENT — a collector credential is placed
-          2. GITHUB_SECRET_VALID   — it is a kind this collector accepts and its schema validates
+        Checks the configuration it is handed (req-tap-cares-runconfig-self-test-1), in order;
+        each short-circuits the rest on failure with an actionable readiness status:
+          0. GITHUB_SETTINGS_VALID — the configuration's settings fit CONFIG_SCHEMA
+          1. GITHUB_SECRET_PRESENT — the envelope the configuration's secret_ref names is placed
+          2. GITHUB_SECRET_VALID   — it is a kind this collector accepts, carries no setting that
+             moved to the run configuration, and its schema validates
           3. GITHUB_CREDENTIAL_USABLE — the credential yields a bearer token. For a PAT that is
              the token itself; for an App it means the key signs a JWT, the App is installed on
-             the named account, and the installation mints a token — the whole chain, before
+             the configured account, and the installation mints a token — the whole chain, before
              anything relies on it (req-github-core-app-auth-9)
           4. GITHUB_API_REACHABLE  — `GET /rate_limit` succeeds within budget
           4. GITHUB_OWNER_ACCESS   — the account scope enumerates (`/orgs|/users/{owner}/repos`)
@@ -656,9 +668,26 @@ class GithubCollector(CollectorBase):
         """
         checks: list = []
 
+        # 0. The configuration's settings fit the schema (core has checked them before a run; a
+        # self-test reads them the same way the run will).
+        try:
+            settings = github_run_settings(config.settings)
+        except GithubSettingsError as exc:
+            checks.append(
+                check_fail(
+                    "GITHUB_SETTINGS_VALID",
+                    str(exc),
+                    readiness_status=CollectorReadinessStatus.MISCONFIGURED,
+                    docs=_DOCS,
+                )
+            )
+            return CollectorSelfTestResult.from_checks(
+                checks, summary="The run configuration's settings are unusable.", docs=_DOCS
+            )
+
         # 1. Secret present.
         try:
-            secret = resolve_github_secret(GITHUB_SECRET_REF)
+            secret = resolve_github_secret(configured_secret_ref(config.secret_ref))
         except SecretNotFoundError as exc:
             checks.append(
                 check_fail(
@@ -698,13 +727,13 @@ class GithubCollector(CollectorBase):
         )
 
         data = dict(secret.data)
-        owner = collection_owner(data)
-        repos: list[str] = explicit_repos(data)
+        owner = settings.owner
+        repos: list[str] = list(settings.repos)
 
         # 3. The credential yields a bearer token. For an App this exercises the entire chain —
-        # key signs a JWT, the App is installed on the named account, the installation mints a
-        # token — which is exactly the part an operator cannot check by reading the envelope.
-        auth = GithubAuth(kind=secret.kind, data=data, api_base_url=api_base_url(data))
+        # key signs a JWT, the App is installed on the configured account, the installation mints
+        # a token — which is exactly the part an operator cannot check by reading the envelope.
+        auth = GithubAuth(kind=secret.kind, data=data, api_base_url=api_base_url(data), owner=owner)
         try:
             token = auth.token()
         except GithubAppAuthError as exc:
@@ -990,22 +1019,28 @@ class GithubCollector(CollectorBase):
         # (measured: 6 rulesets across 60 attachments on a 19-repo org).
         self._emitted_ruleset_ids: set[str] = set()
 
-        # --- secret resolution (unrecoverable on failure) ---
+        # --- settings and secret resolution (unrecoverable on failure) ---
+        # The run configuration's settings (req-github-core-run-configuration), bound for the run
+        # like the context: the scope and the initial run limit, never read from the envelope.
         try:
-            secret = resolve_github_secret(GITHUB_SECRET_REF)
+            self._settings = github_run_settings(ctx.config.settings)
+        except GithubSettingsError as exc:
+            self._abort(_SITE_ABORT_SETTINGS, "SETTINGS_UNUSABLE", str(exc))
+        try:
+            secret = resolve_github_secret(configured_secret_ref(ctx.config.secret_ref))
         except SecretError as exc:
             self._abort(
                 _SITE_ABORT_SECRET,
                 "SECRET_UNUSABLE",
-                f"github_pat secret unusable: {exc}",
+                f"GitHub credential unusable: {exc}",
             )
         data = dict(secret.data)
-        run_limit = initial_run_limit(data)
+        run_limit = self._settings.initial_run_limit
 
         # One seam, two credential kinds (req-github-core-app-auth-1). Nothing below this line
         # knows which arrived, except where an App-only surface is worth attempting.
         self._auth = GithubAuth(
-            kind=secret.kind, data=data, api_base_url=api_base_url(data)
+            kind=secret.kind, data=data, api_base_url=api_base_url(data), owner=self._settings.owner
         )
         try:
             token = self._auth.token()
@@ -1061,7 +1096,7 @@ class GithubCollector(CollectorBase):
         # installation's repository selection, or the PAT's reach (github-core#141) — recorded on
         # the run AND landed as this run's `collection_scope` node (github-core#145), the one
         # statement every absence decision reads before it trusts a missing item.
-        owner = collection_owner(data)
+        owner = self._settings.owner
         selection = self._collect_installation_selection(client)
         self._emit_collection_scope(client, owner, selection)
         # Per-run caches for objects shared across repositories: one organization ruleset applies
@@ -1156,7 +1191,7 @@ class GithubCollector(CollectorBase):
             # the client). Its failure degrades the surface and never aborts the run.
             self._fetch_pull_request_layer(data, owner)
         try:
-            repos = self._resolve_repos(client, owner, explicit_repos(data))
+            repos = self._resolve_repos(client, owner, list(self._settings.repos))
         except GithubAPIError as exc:
             self._abort(
                 _SITE_ABORT_SCOPE,
@@ -1259,7 +1294,7 @@ class GithubCollector(CollectorBase):
         # --- packages: an ACCOUNT surface, collected once after the walk so every repository's
         # runs are indexed before a registry version looks for the run that built it.
         packages_state, packages_note = self._collect_packages(
-            client, owner, nodes, edges, repo_filtered=bool(explicit_repos(data))
+            client, owner, nodes, edges, repo_filtered=bool(self._settings.repos)
         )
         for envelope in self._repo_envelopes.values():
             observability = envelope["node"].setdefault("outputs_observability", {})

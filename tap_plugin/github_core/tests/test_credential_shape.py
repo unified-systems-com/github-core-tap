@@ -48,31 +48,35 @@ APP = {"app_id": 7, "app_slug": "tap-observer", "private_key": "-----BEGIN PEM--
 class TestTheFold:
     def test_current_kind_passes_through_untouched(self) -> None:
         shape = _load(_COLLECTOR / "credential_shape.py", "cs_a")
-        data = {"owner": "acme", "app": APP, "pat": {"token": "ghp_x"}}
+        data = {"api_base_url": "https://api.github.com", "app": APP, "pat": {"token": "ghp_x"}}
         assert shape.normalize_credentials("github", data) == data
 
     def test_legacy_kinds_fold_forward(self) -> None:
         shape = _load(_COLLECTOR / "credential_shape.py", "cs_b")
-        assert shape.normalize_credentials("github_pat", {"token": "ghp_x", "owner": "acme"}) == {
-            "owner": "acme",
+        assert shape.normalize_credentials("github_pat", {"token": "ghp_x", "api_base_url": "https://ghe/api/v3"}) == {
+            "api_base_url": "https://ghe/api/v3",
             "pat": {"token": "ghp_x"},
         }
-        assert shape.normalize_credentials("github_app", {**APP, "owner": "acme"}) == {
-            "owner": "acme",
-            "app": APP,
-        }
+        assert shape.normalize_credentials("github_app", dict(APP)) == {"app": APP}
+
+    def test_the_fold_carries_no_scope_forward(self) -> None:
+        """The scope is the run configuration's since 0.16 (req-github-core-run-configuration):
+        an unvalidated legacy envelope the host scripts fold must not smuggle one along."""
+        shape = _load(_COLLECTOR / "credential_shape.py", "cs_e")
+        folded = shape.normalize_credentials("github_pat", {"token": "ghp_x", "owner": "acme", "repos": ["acme/x"], "initial_run_limit": 3})
+        assert folded == {"pat": {"token": "ghp_x"}}
 
     def test_an_empty_legacy_token_does_not_become_a_pat_block(self) -> None:
         """Copilot on PR #26: an empty `token` must not read as "a token is present"."""
         shape = _load(_COLLECTOR / "credential_shape.py", "cs_d")
-        assert shape.normalize_credentials("github_pat", {"token": "", "owner": "acme"}) == {"owner": "acme"}
+        assert shape.normalize_credentials("github_pat", {"token": ""}) == {}
 
-    def test_unknown_kind_folds_to_scope_only(self) -> None:
+    def test_unknown_kind_folds_to_no_credential(self) -> None:
         """Refusing a kind by name is `resolve_github_secret`'s job; the fold just has no
         credential to offer, so `has_app` / `has_pat` both answer no."""
         shape = _load(_COLLECTOR / "credential_shape.py", "cs_c")
-        folded = shape.normalize_credentials("github_oauth", {"owner": "acme", "token": "x"})
-        assert folded == {"owner": "acme"}
+        folded = shape.normalize_credentials("github_oauth", {"api_base_url": "https://api.github.com", "token": "x"})
+        assert folded == {"api_base_url": "https://api.github.com"}
 
     def test_the_fold_is_defined_exactly_once(self) -> None:
         """secret.py re-exports; the scripts path-load. Nobody carries a second copy."""
@@ -92,17 +96,17 @@ class TestVerifyAppReadsTheShippedEnvelope:
         return _load(_SKILL / "verify_app.py", "verify_app_under_test")
 
     def test_the_envelope_create_app_writes_is_verifiable(self, verify: ModuleType) -> None:
-        envelope = {"kind": "github", "data": {"owner": "acme", "api_base_url": "https://api.github.com", "app": APP}}
+        envelope = {"kind": "github", "data": {"api_base_url": "https://api.github.com", "app": APP}}
         folded = verify.app_credentials(envelope)
         assert folded is not None
         assert folded["app"] == APP
-        assert folded["owner"] == "acme"
+        assert "owner" not in folded
 
     def test_a_legacy_app_envelope_still_verifies(self, verify: ModuleType) -> None:
-        assert verify.app_credentials({"kind": "github_app", "data": {**APP, "owner": "acme"}}) is not None
+        assert verify.app_credentials({"kind": "github_app", "data": dict(APP)}) is not None
 
     def test_a_token_only_envelope_is_named_as_such(self, verify: ModuleType) -> None:
-        envelope = {"kind": "github", "data": {"owner": "acme", "pat": {"token": "ghp_x"}}}
+        envelope = {"kind": "github", "data": {"pat": {"token": "ghp_x"}}}
         assert verify.app_credentials(envelope) is None
         assert "personal access token but no GitHub App" in verify.describe_missing_app(envelope)
 
@@ -128,6 +132,13 @@ class TestVerifyAppReadsTheShippedEnvelope:
     def test_no_private_kind_check_survives(self, verify: ModuleType) -> None:
         text = (_SKILL / "verify_app.py").read_text()
         assert '!= "github_app"' not in text
+
+    def test_the_account_is_an_argument_and_never_the_first_installation(self, verify: ModuleType) -> None:
+        """The envelope names no account since 0.16; verification takes `--owner` (the configuration's
+        `settings.scope.owner`) and refuses an App not installed there (req-github-core-run-configuration-7)."""
+        text = (_SKILL / "verify_app.py").read_text()
+        assert '"--owner"' in text and "required=True" in text
+        assert 'd["owner"]' not in text and "installs[0]" not in text
 
 
 class TestTheLoader:
@@ -156,15 +167,25 @@ class TestCreateAppCarriesTheTokenThroughTheFold:
         )
         return json.loads(target.read_text())
 
+    def test_the_written_envelope_carries_no_scope_and_validates(self, create_app: ModuleType, tmp_path: Path) -> None:
+        """req-github-core-run-configuration-7: the account goes in the run configuration, not here."""
+        import jsonschema
+        from tap_plugin.github_core.collectors.github_collector.secret import SCHEMA_BY_KIND
+
+        written = self._place(create_app, tmp_path, None)
+        assert not {"owner", "repos", "initial_run_limit"} & set(written["data"])
+        jsonschema.validate(written["data"], SCHEMA_BY_KIND[written["kind"]])
+        assert "acme" in written["description"]  # the observed account is named for the reader, nowhere else
+
     def test_legacy_pat_envelope_token_is_carried(self, create_app: ModuleType, tmp_path: Path) -> None:
-        written = self._place(create_app, tmp_path, {"kind": "github_pat", "data": {"owner": "acme", "token": "ghp_x"}})
+        written = self._place(create_app, tmp_path, {"kind": "github_pat", "data": {"token": "ghp_x"}})
         assert written["kind"] == "github"
         assert written["data"]["pat"] == {"token": "ghp_x"}
         assert written["data"]["app"]["app_id"] == 7
 
     def test_combined_envelope_pat_block_is_carried(self, create_app: ModuleType, tmp_path: Path) -> None:
         written = self._place(
-            create_app, tmp_path, {"kind": "github", "data": {"owner": "acme", "pat": {"token": "ghp_y"}}}
+            create_app, tmp_path, {"kind": "github", "data": {"pat": {"token": "ghp_y"}}}
         )
         assert written["data"]["pat"] == {"token": "ghp_y"}
 

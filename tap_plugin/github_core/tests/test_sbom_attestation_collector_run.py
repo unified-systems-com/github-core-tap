@@ -1,7 +1,8 @@
 """The collector class around the pipeline (req-github-core-sbom-attestations-4, -8, -10, -11, -12).
 
 No database and no network: `submit_grift` is replaced by a recorder, the verifier and the lister are injected
-(or, for the credential path, replaced where the collector builds them), and the config is a temporary file.
+(or, for the credential path, replaced where the collector builds them), and the settings are the run configuration's
+(req-github-core-run-configuration).
 """
 
 from __future__ import annotations
@@ -18,58 +19,45 @@ from tap_plugin.github_core.collectors.sbom_attestation_collector.errors import 
     VerifierUnavailable,
 )
 
-from tap_cares.tests.fakes import fake_config
 from tap_plugin.github_core.tests.run_context_support import report_context
+
+from .run_config_support import SECRET_REF, github_config
 
 from .sbom_attestation_support import (
     DIGEST,
     IMAGE,
-    TRUST_LIST,
     CountingLister,
     RecordedVerifier,
     cdx,
     make_item,
     recorded_results,
+    sbom_settings,
 )
 from .test_sbom_attestation_collector import EVIDENCE, PUBLISH
 
 
 @pytest.fixture
-def config_file(tmp_path):
-    path = tmp_path / "sbom_attestations.config.json"
-    path.write_text(
-        json.dumps(
-            {
-                "_description": "test",
-                "format": "github-core-sbom-attestations/1",
-                "trusted_signers_path": str(TRUST_LIST),
-                "verifier": "gh",
-                "subjects": [{"_description": "tap-web", "image": IMAGE, "digest": DIGEST}],
-            }
-        )
-    )
-    return path
+def config_file():
+    """The run configuration's settings, verifying with `gh` (the name is the 0.15 file's, kept for the diff)."""
+    return sbom_settings(verifier="gh", subjects=[{"_description": "tap-web", "image": IMAGE, "digest": DIGEST}])
 
 
 @pytest.fixture
 def config_file_default_verifier(config_file):
-    """The same config without a `verifier` key: the default, sigstore_core (req-github-core-sbom-attestations-12)."""
-    document = json.loads(config_file.read_text())
-    del document["verifier"]
-    config_file.write_text(json.dumps(document))
-    return config_file
+    """The same settings verifying with sigstore_core, chosen explicitly (req-github-core-sbom-attestations-12)."""
+    return {**config_file, "verifier": "sigstore_core"}
 
 
-def _build(config_file, verifier=None, lister=None):
+def _build(settings, verifier=None, lister=None, secret_ref=SECRET_REF):
     class Collector(SbomAttestationCollector):
         pass
 
-    Collector.config_path = config_file
     Collector.verifier = verifier
     Collector.lister = lister
-    collector = Collector(fake_config())
+    config = github_config(settings, secret_ref=secret_ref)
+    collector = Collector(config)
     # The run context core would hand the collector (req-tap-cares-run-report); the test drives `run(ctx)` with it.
-    collector.ctx = report_context(Collector)  # type: ignore[attr-defined]
+    collector.ctx = report_context(Collector, config)  # type: ignore[attr-defined]
     collector.submitted = []  # type: ignore[attr-defined]
     collector._submit = lambda document, **kw: collector.submitted.append((document, kw))  # type: ignore[attr-defined,method-assign]
     return collector
@@ -124,13 +112,14 @@ def test_a_revision_never_scanned_submits_nothing_and_says_so(config_file):
     assert set(_codes(collector, "warn")) == {"CURRENT_REVISION_UNSCANNED", "NOTHING_TO_SUBMIT"}
 
 
-@pytest.mark.parametrize("body", [None, "{not json", "[]"])
-def test_a_missing_or_invalid_config_aborts_before_anything_is_verified(tmp_path, body):
-    path = tmp_path / "config.json"
-    if body is not None:
-        path.write_text(body)
+@pytest.mark.parametrize(
+    "settings",
+    [{}, [], sbom_settings(subjects=[]), {k: v for k, v in sbom_settings().items() if k != "owner"}],
+    ids=["empty", "not-an-object", "no-subjects", "no-owner"],
+)
+def test_missing_or_invalid_settings_abort_before_anything_is_verified(settings):
     verifier = RecordedVerifier({})
-    collector = _build(path, verifier, CountingLister({}))
+    collector = _build(settings, verifier, CountingLister({}))
     with pytest.raises(SbomAttestationError):
         collector.run(collector.ctx)
     assert verifier.calls == [] and _codes(collector, "error") == ["CONFIG_UNUSABLE"]
@@ -139,9 +128,7 @@ def test_a_missing_or_invalid_config_aborts_before_anything_is_verified(tmp_path
 def test_a_trust_list_that_names_no_signer_aborts(config_file, tmp_path):
     empty = tmp_path / "signers.json"
     empty.write_text(json.dumps({"format": "tap-sbom-trusted-signers/1", "signers": []}))
-    doc = json.loads(config_file.read_text()) | {"trusted_signers_path": str(empty)}
-    config_file.write_text(json.dumps(doc))
-    collector = _build(config_file, RecordedVerifier({}), CountingLister({}))
+    collector = _build(config_file | {"trusted_signers_path": str(empty)}, RecordedVerifier({}), CountingLister({}))
     with pytest.raises(SbomAttestationError):
         collector.run(collector.ctx)
     assert _codes(collector, "error") == ["CONFIG_UNUSABLE"]
@@ -152,6 +139,8 @@ class _Built:
 
     verifiers: list = []
     clients: list = []
+    auths: list = []
+    refs: list = []
 
     class Verifier(RecordedVerifier):
         def __init__(self, *, token):
@@ -164,11 +153,11 @@ class _Built:
 
 
 def _patch_credential(monkeypatch, token="stand-in-value-one"):
-    _Built.verifiers, _Built.clients = [], []
+    _Built.verifiers, _Built.clients, _Built.auths, _Built.refs = [], [], [], []
     secret = SimpleNamespace(kind="github", data={"x": 1})
-    monkeypatch.setattr(module, "resolve_github_secret", lambda ref: secret)
+    monkeypatch.setattr(module, "resolve_github_secret", lambda ref: _Built.refs.append(f"{ref.scope}:{ref.key}") or secret)
     monkeypatch.setattr(module, "api_base_url", lambda data: "https://api.github.com")
-    monkeypatch.setattr(module, "GithubAuth", lambda **kw: SimpleNamespace(token=lambda: token))
+    monkeypatch.setattr(module, "GithubAuth", lambda **kw: _Built.auths.append(kw) or SimpleNamespace(token=lambda: token))
     monkeypatch.setattr(module, "GhCliVerifier", _Built.Verifier)
     monkeypatch.setattr(module, "GithubClient", lambda **kw: _Built.clients.append(kw) or object())
     monkeypatch.setattr(module, "GithubAttestationLister", lambda client: CountingLister({DIGEST: 2}))
@@ -176,8 +165,11 @@ def _patch_credential(monkeypatch, token="stand-in-value-one"):
 
 def test_without_injected_seams_the_collector_builds_them_from_the_collector_credential(config_file, monkeypatch):
     _patch_credential(monkeypatch)
-    collector = _build(config_file)
+    collector = _build(config_file, secret_ref="github_core:attestations")
     collector.run(collector.ctx)
+    # The envelope the configuration names, authenticating as the configured owner (req-github-core-run-configuration-2).
+    assert _Built.refs == ["github_core:attestations"]
+    assert [kw["owner"] for kw in _Built.auths] == ["unified-systems-com"]
     assert _Built.verifiers == ["stand-in-value-one"]
     assert _Built.clients and _Built.clients[0]["token"] == "stand-in-value-one"
     assert len(collector.submitted) == 1
@@ -279,13 +271,12 @@ class TestSelfTest:
         class Collector(SbomAttestationCollector):
             pass
 
-        Collector.config_path = config_file
         Collector.verifier = verifier
         monkeypatch.setattr(module, "resolve_github_secret", lambda ref: SimpleNamespace(kind="github", data={}))
         import shutil
 
         monkeypatch.setattr(shutil, "which", lambda name: gh)
-        return Collector.self_test(fake_config())
+        return Collector.self_test(github_config(config_file))
 
     def test_ready_when_config_trust_list_credential_and_gh_are_present(self, config_file, monkeypatch):
         result = self._run(config_file, monkeypatch)
@@ -307,5 +298,14 @@ class TestSelfTest:
         monkeypatch.setattr(module, "load_sigstore_core", missing)
         assert self._run(config_file_default_verifier, monkeypatch).status.value == "misconfigured"
 
-    def test_an_absent_config_is_unconfigured(self, tmp_path, monkeypatch):
-        assert self._run(tmp_path / "absent.json", monkeypatch).status.value == "unconfigured"
+    def test_unusable_settings_are_unconfigured(self, monkeypatch):
+        assert self._run({}, monkeypatch).status.value == "unconfigured"
+
+    def test_a_configuration_naming_no_envelope_is_unconfigured(self, config_file, monkeypatch):
+        class Collector(SbomAttestationCollector):
+            pass
+
+        Collector.verifier = RecordedVerifier({})
+        result = Collector.self_test(github_config(config_file, secret_ref=""))
+        assert result.status.value == "unconfigured"
+        assert any("names no envelope" in c.message for c in result.checks)

@@ -97,9 +97,11 @@ prove it could look never reads as gone. For an object INSIDE a repository the t
 probe of that repository, cached per run: parent answers → the child's absence is the child's;
 parent 404 → the child says nothing.
 
-Every probe is a single-object read of the source under this plugin's own credential
-(``github_core:collector``, resolved here, never taken from the run context); no response
-body is recorded — ``Probe.detail`` carries an HTTP status or an error class only.
+Every probe is a single-object read of the source under this plugin's own credential: the
+envelope the run's configuration names, read from the configuration revision the run recorded on
+its lifecycle batch (``metadata.run_configuration.history_id``) and resolved here from the secret
+store, never taken from the run context; no response body is recorded — ``Probe.detail`` carries
+an HTTP status or an error class only.
 """
 
 from __future__ import annotations
@@ -117,7 +119,12 @@ from tap_plugin.github_core.collectors.github_collector.api_client import Github
 from tap_plugin.github_core.collectors.github_collector.app_jwt import GithubAppAuthError
 from tap_plugin.github_core.collectors.github_collector.auth import GithubAuth
 from tap_plugin.github_core.collectors.github_collector.parser import parse_workflow_yaml
-from tap_plugin.github_core.collectors.github_collector.secret import api_base_url, resolve_github_secret
+from tap_plugin.github_core.collectors.github_collector.run_settings import GithubRunSettings, github_run_settings
+from tap_plugin.github_core.collectors.github_collector.secret import (
+    api_base_url,
+    configured_secret_ref,
+    resolve_github_secret,
+)
 
 from tap_grid.falsifiers import (
     DROPPED_FROM_OBSERVATION,
@@ -141,27 +148,60 @@ logger = logging.getLogger(__name__)
 ProbeClient = Any
 
 
-def _default_session() -> tuple[GithubClient, GithubAuth]:
-    """The collector's own credential, resolved from the secret store (consumer-scoped).
+class RunConfigurationUnreadable(Exception):
+    """The lifecycle batch names no configuration revision this falsifier can read."""
+
+
+def run_configuration_of(batch_id: str) -> tuple[str, GithubRunSettings]:
+    """The `secret_ref` and settings of the configuration revision the run recorded.
+
+    Core stamps every run's lifecycle batch with the revision it ran (`metadata.run_configuration`,
+    req-tap-cares-runconfig-traceability-2), and the falsifiers judge on that batch, so they probe
+    with the run's own envelope and the account it selected — the same installation the run used —
+    rather than with a fixed ref no configuration may name (req-github-core-run-configuration).
+    Raises `RunConfigurationUnreadable`; a falsifier answers it UNDETERMINED, never with a guess.
+    """
+    from tap_cares.models import RunConfiguration
+    from tap_cares.run_record import RUN_CONFIGURATION_KEY
+    from tap_grid.models import Batch
+
+    batch = Batch.objects.filter(entity_id=batch_id).first()
+    recorded = ((batch.metadata or {}).get(RUN_CONFIGURATION_KEY) or {}) if batch is not None else {}
+    history_id = recorded.get("history_id") if isinstance(recorded, dict) else None
+    if history_id is None:
+        raise RunConfigurationUnreadable(f"lifecycle batch {batch_id} records no run configuration revision")
+    row = (
+        RunConfiguration.history.model.objects.filter(history_id=history_id)
+        .values("settings", "secret_ref")
+        .first()
+    )
+    if row is None:
+        raise RunConfigurationUnreadable(f"run configuration revision {history_id} is not in the history")
+    return str(row["secret_ref"] or ""), github_run_settings(row["settings"] or {})
+
+
+def _credential_of_run(batch_id: str) -> tuple[dict[str, Any], GithubAuth]:
+    """The run's envelope data and an auth for the account its configuration selected."""
+    secret_ref, settings = run_configuration_of(batch_id)
+    secret = resolve_github_secret(configured_secret_ref(secret_ref))
+    data = dict(secret.data)
+    return data, GithubAuth(kind=secret.kind, data=data, api_base_url=api_base_url(data), owner=settings.owner)
+
+
+def _default_session(batch_id: str) -> tuple[GithubClient, GithubAuth]:
+    """The run's own credential, resolved from the secret store (consumer-scoped).
 
     Both halves are returned because the reach statement (github-core#157) is read off the
     AUTH — the installation record the token was minted for — while the probes go through the
     client. Resolving them together mints one installation token for the run rather than one
     per question.
     """
-    secret = resolve_github_secret()
-    data = dict(secret.data)
-    auth = GithubAuth(kind=secret.kind, data=data, api_base_url=api_base_url(data))
+    data, auth = _credential_of_run(batch_id)
     client = GithubClient(token=auth.token(), api_base_url=api_base_url(data), retry_empty_404=False)
     return client, auth
 
 
-def _default_client() -> GithubClient:
-    """The client half of the default session, for a caller that needs no reach."""
-    return _default_session()[0]
-
-
-def _default_app_session() -> tuple[GithubClient, GithubAuth]:
+def _default_app_session(batch_id: str) -> tuple[GithubClient, GithubAuth]:
     """The App's own JWT-authenticated session — the credential ``/app/installations/{id}``
     requires (github-core#197). An installation token, which every other falsifier's default
     session mints, cannot call this endpoint at all; only the App's JWT identifies the caller as
@@ -172,9 +212,7 @@ def _default_app_session() -> tuple[GithubClient, GithubAuth]:
     ``UNDETERMINED(scope_unknown)`` for every candidate rather than attempting a call it
     structurally cannot make.
     """
-    secret = resolve_github_secret()
-    data = dict(secret.data)
-    auth = GithubAuth(kind=secret.kind, data=data, api_base_url=api_base_url(data))
+    data, auth = _credential_of_run(batch_id)
     if not auth.has_app:
         raise GithubAppAuthError("no App credential in the envelope: /app/installations/{id} is App-only")
     client = GithubClient(token=auth.app_jwt(), api_base_url=api_base_url(data), retry_empty_404=False)
@@ -314,7 +352,9 @@ class _GithubFalsifier(Falsifier):
         self._client = client
         self._auth: Any = None
         self._client_factory = client_factory
-        self._session_factory = session_factory or _default_session
+        #: The production factory reads the run's configuration off the lifecycle batch this
+        #: falsifier is judging, so it is bound to the batch id at call time, not at construction.
+        self._session_factory = session_factory or (lambda: _default_session(self._batch_id))
         #: True when this falsifier builds its own credential, which is the production case and
         #: the only one where it may throw the session away and mint a fresh one per run.
         self._owns_session = client is None and client_factory is None
@@ -779,7 +819,7 @@ class AppInstallationFalsifier(_GithubFalsifier):
         super().__init__(
             client=client,
             client_factory=client_factory,
-            session_factory=session_factory or _default_app_session,
+            session_factory=session_factory or (lambda: _default_app_session(self._batch_id)),
         )
         #: A caller-pinned App id (tests). ``None`` means "read it off ``self._auth``", which is
         #: itself ``None`` for an injected client with no session behind it — the same "an

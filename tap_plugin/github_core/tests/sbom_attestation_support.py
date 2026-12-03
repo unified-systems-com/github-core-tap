@@ -22,6 +22,19 @@ IMAGE = "ghcr.io/unified-systems-com/tap-web"
 DIGEST = "sha256:a9149a88a6239fc7a5351d9854fbff42448d2ed28cc71951a4c2aa2f4aca7750"
 
 
+def sbom_settings(**over: Any) -> dict[str, Any]:
+    """A whole run configuration for the SBOM attestation collector: every setting is required (no defaults)."""
+    return {
+        "owner": "unified-systems-com",
+        "trusted_signers_path": str(TRUST_LIST),
+        "on_unverified_attestation": "warn",
+        "verifier": "sigstore_core",
+        "batch_name": "SBOM vulnerabilities (verified attestations)",
+        "subjects": [{"_description": "tap-web arm64", "image": IMAGE, "digest": DIGEST}],
+        **over,
+    }
+
+
 def recorded_results() -> list[dict[str, Any]]:
     """Both entries `gh attestation verify --format json` returned for the digest on 2026-10-16."""
     return json.loads(gzip.decompress(RECORDED.read_bytes()))

@@ -16,7 +16,9 @@ an App**: a logged-in human must confirm in a browser.
     5. exchange the code (the ONE moment the private key exists), write the envelope 0600
     6. bounce the browser to the running instance, and stop listening
 
-Nothing is left running. Nothing is written anywhere but the envelope.
+Nothing is left running. Nothing is written anywhere but the envelope. The envelope holds the
+credential and its API base URL only: the account to observe (`--observe`) goes in the collector's
+run configuration (`settings.scope.owner`, github_core 0.16), which this script prints.
 
 Usage:
     python3 create_app.py --org <login> [--observe <login>] [--instance-url URL]
@@ -161,6 +163,9 @@ def convert(code: str, api_base_url: str) -> dict:
 
 
 def place_envelope(data: dict, *, owner: str, api_base_url: str, secrets_root: Path) -> Path:
+    # `owner` names the observed account in the envelope's DESCRIPTION only. The envelope carries
+    # no scope: since github_core 0.16 the collector refuses an envelope that does
+    # (req-github-core-run-configuration), and the account is the run configuration's.
     """Write the App credential into the envelope, 0600, without ever printing the key.
 
     **Merges into the App slot; never overwrites the file.** An envelope may carry a personal
@@ -215,7 +220,6 @@ def place_envelope(data: dict, *, owner: str, api_base_url: str, secrets_root: P
             "can see everything the other can."
         ),
         "data": {
-            "owner": owner,
             "api_base_url": api_base_url,
             **carried,
             "app": app_block,
@@ -300,7 +304,9 @@ def main() -> int:
     print("  private key written to the envelope, never printed")
     print(f"  envelope    {target}  (0600)")
     print(f"\n  NEXT: install it -> https://github.com/apps/{data['slug']}/installations/new")
-    print("        then verify   -> verify_app.py (in the container)")
+    print(f"        then verify   -> verify_app.py --owner {observe} (in the container)")
+    print("        then configure the collector: a run configuration whose secret_ref is "
+          f"github_core:collector and whose settings.scope is {{\"by\": \"account\", \"owner\": \"{observe}\"}}")
     return 0
 
 

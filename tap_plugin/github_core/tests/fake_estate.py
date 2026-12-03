@@ -23,11 +23,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from types import SimpleNamespace
+
+import pytest
+
 from tap_cares.models import Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
-from tap_cares.tests.fakes import seed_test_configurations
 
 from .fake_github import FakeGithub
+from .run_config_support import SECRET_REF, account_settings, create_configuration
 
 OWNER = "acme"
 REPO = "acme/app"
@@ -43,7 +47,17 @@ class Secret:
     """
 
     kind = "github_pat"
-    data: dict[str, Any] = {"token": "fixture-not-a-credential", "owner": OWNER}
+    #: The credential only: the scope is the run configuration's (req-github-core-run-configuration).
+    data: dict[str, Any] = {"token": "fixture-not-a-credential"}
+    ref = SimpleNamespace(qualified=SECRET_REF)
+
+
+def serve_envelope(monkeypatch: pytest.MonkeyPatch, collector_module: Any) -> None:
+    """Make the configuration's envelope resolve to `Secret`, for core's run-start check and the collector."""
+    import tap_cares.secrets.registry as registry
+
+    monkeypatch.setattr(registry, "resolve_secret", lambda ref: Secret())
+    monkeypatch.setattr(collector_module, "resolve_github_secret", lambda *a, **k: Secret())
 
 
 def config_repo() -> dict[str, Any]:
@@ -91,8 +105,8 @@ def fake_rest() -> FakeGithub:
     return fake
 
 
-def register(cls: type) -> Collector:
-    """Register the collector, seed its run configuration and return its row. Call inside `isolated_registry`."""
+def register(cls: type, settings: dict[str, Any] | None = None) -> Collector:
+    """Register the collector, create its run configuration and return its row. Call inside `isolated_registry`."""
     register_collector(
         key="github_core",
         scope="github_core",
@@ -101,9 +115,9 @@ def register(cls: type) -> Collector:
         description="fixture",
     )
     reconcile_collector_nodes()
-    # TAP 0.6.0: a not-configurable collector runs only against its seeded configuration
-    # (req-tap-cares-runconfig-selection-2), written here as the plugin's seed would be.
-    seed_test_configurations()
+    # A configurable collector runs only through a configuration an operator creates
+    # (req-tap-cares-runconfig-selection-2): every repository of the estate's account.
+    create_configuration("github_core:github_core", account_settings(OWNER) if settings is None else settings)
     collector = Collector.objects.get(collector_registry="github_core:github_core")
     assert isinstance(collector, Collector)
     return collector
