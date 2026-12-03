@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.15.3](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.2...v0.15.3) (2026-12-03)
+
+
+### Features
+
+* make both collectors configurable and move run settings out of the envelope ([a86fce5](https://github.com/unified-systems-com/github-core-tap/commit/a86fce5a75468cc2fd8e30acb75f3622e82879a2))
+* make both collectors configurable and move run settings out of the envelope ([2fad92f](https://github.com/unified-systems-com/github-core-tap/commit/2fad92f123368cb714441b3f42c60a1e349f7296))
+
+
+### Bug Fixes
+
+* a falsifier refuses a revision whose settings it cannot read, and the test envelope ref is not named like a secret ([3dc8131](https://github.com/unified-systems-com/github-core-tap/commit/3dc8131664d3d2c7b5cf1805acd5c4551e004dd0))
+* a github_core configuration may name only a github_core envelope ([0c2802d](https://github.com/unified-systems-com/github-core-tap/commit/0c2802d74d740a6a290c9fdc396ce5e5d740ec4f))
+
 ## [0.15.2](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.1...v0.15.2) (2026-12-03)
 
 
