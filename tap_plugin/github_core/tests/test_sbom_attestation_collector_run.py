@@ -21,7 +21,7 @@ from tap_plugin.github_core.collectors.sbom_attestation_collector.errors import 
 
 from tap_plugin.github_core.tests.run_context_support import report_context
 
-from .run_config_support import SECRET_REF, github_config
+from .run_config_support import ENVELOPE_REF, github_config
 
 from .sbom_attestation_support import (
     DIGEST,
@@ -48,7 +48,7 @@ def config_file_default_verifier(config_file):
     return {**config_file, "verifier": "sigstore_core"}
 
 
-def _build(settings, verifier=None, lister=None, secret_ref=SECRET_REF):
+def _build(settings, verifier=None, lister=None, secret_ref=ENVELOPE_REF):
     class Collector(SbomAttestationCollector):
         pass
 

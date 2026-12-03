@@ -46,7 +46,7 @@ from tap_cares.seed_guard import configuration_bundles, read_bundles, seed_probl
 
 from .fake_github import FakeGithub
 from .run_config_support import (
-    SECRET_REF,
+    ENVELOPE_REF,
     account_settings,
     filtered_settings,
     github_config,
@@ -200,11 +200,11 @@ class TestMovedFieldsAreRefused:
         envelope = SimpleNamespace(
             kind="github_pat",
             data={"token": "ghp_x", "owner": "acme", "repos": ["acme/x"]},
-            ref=SimpleNamespace(qualified=SECRET_REF),
+            ref=SimpleNamespace(qualified=ENVELOPE_REF),
         )
         monkeypatch.setattr(secret_module, "resolve_secret", lambda ref: envelope)
         with pytest.raises(SecretValidationError) as caught:
-            resolve_github_secret(configured_secret_ref(SECRET_REF))
+            resolve_github_secret(configured_secret_ref(ENVELOPE_REF))
         message = str(caught.value)
         assert "'owner'" in message and "'repos'" in message
         assert "settings.scope.owner" in message and "settings.scope.repos" in message
@@ -214,7 +214,7 @@ class TestMovedFieldsAreRefused:
         envelope = SimpleNamespace(
             kind="github",
             data={"pat": {"token": "ghp_x"}, "initial_run_limit": 10},
-            ref=SimpleNamespace(qualified=SECRET_REF),
+            ref=SimpleNamespace(qualified=ENVELOPE_REF),
         )
         monkeypatch.setattr(secret_module, "resolve_secret", lambda ref: envelope)
         result = GithubCollector.self_test(github_config(account_settings()))
@@ -347,6 +347,18 @@ class TestFalsifiersReadTheRunsConfiguration:
         configuration, _ = self._configured()
         with pytest.raises(falsifiers_module.RunConfigurationUnreadable):
             falsifiers_module.run_configuration_of(self._batch_stamped(configuration, {}))
+
+    def test_a_revision_whose_settings_do_not_fit_is_unreadable_not_a_crash(self):
+        """A pre-0.16 revision (a not_configurable seed's `{}`) has no scope to probe under."""
+        from tap_cares.models import RunConfiguration
+
+        configuration, history_id = self._configured()
+        RunConfiguration.history.model.objects.filter(history_id=history_id).update(settings={})
+        batch_id = self._batch_stamped(
+            configuration, {"run_configuration": {"entity_id": str(configuration.entity_id), "history_id": history_id, "version": 1}}
+        )
+        with pytest.raises(falsifiers_module.RunConfigurationUnreadable, match="cannot read"):
+            falsifiers_module.run_configuration_of(batch_id)
 
     def test_the_default_session_is_bound_to_the_batch_being_judged(self, monkeypatch):
         """A bare falsifier's production factory reads the batch id at call time: no fixed ref, no guess."""

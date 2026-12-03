@@ -14,7 +14,7 @@ from typing import Any
 from tap_cares.collectors.config import CollectorConfig
 
 #: The envelope every test configuration names, by the key the create-github-app skill writes.
-SECRET_REF = "github_core:collector"
+ENVELOPE_REF = "github_core:collector"
 
 
 def account_settings(owner: str = "acme", *, initial_run_limit: int = 10) -> dict[str, Any]:
@@ -35,7 +35,7 @@ def repos_settings(repos: list[str], *, initial_run_limit: int = 10) -> dict[str
     return {"scope": {"by": "repositories", "repos": list(repos)}, "initial_run_limit": initial_run_limit}
 
 
-def github_config(settings: dict[str, Any] | None = None, *, secret_ref: str = SECRET_REF) -> CollectorConfig:
+def github_config(settings: dict[str, Any] | None = None, *, secret_ref: str = ENVELOPE_REF) -> CollectorConfig:
     """The `CollectorConfig` a run of a configuration with these settings receives."""
     return CollectorConfig(
         collector_entity_id=uuid.uuid7(),
@@ -52,7 +52,7 @@ def create_configuration(
     component: str = "github_core:github_core",
     settings: dict[str, Any] | None = None,
     *,
-    secret_ref: str = SECRET_REF,
+    secret_ref: str = ENVELOPE_REF,
 ) -> Any:
     """Store a configuration of `component` through core's configuration service, as an operator would."""
     from tap_cares.services import create_run_configuration

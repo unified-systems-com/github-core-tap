@@ -31,7 +31,7 @@ from tap_cares.models import Collector
 from tap_cares.registry import reconcile_collector_nodes, register_collector
 
 from .fake_github import FakeGithub
-from .run_config_support import SECRET_REF, account_settings, create_configuration
+from .run_config_support import ENVELOPE_REF, account_settings, create_configuration
 
 OWNER = "acme"
 REPO = "acme/app"
@@ -49,7 +49,7 @@ class Secret:
     kind = "github_pat"
     #: The credential only: the scope is the run configuration's (req-github-core-run-configuration).
     data: dict[str, Any] = {"token": "fixture-not-a-credential"}
-    ref = SimpleNamespace(qualified=SECRET_REF)
+    ref = SimpleNamespace(qualified=ENVELOPE_REF)
 
 
 def serve_envelope(monkeypatch: pytest.MonkeyPatch, collector_module: Any) -> None:

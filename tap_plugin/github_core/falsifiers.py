@@ -119,7 +119,11 @@ from tap_plugin.github_core.collectors.github_collector.api_client import Github
 from tap_plugin.github_core.collectors.github_collector.app_jwt import GithubAppAuthError
 from tap_plugin.github_core.collectors.github_collector.auth import GithubAuth
 from tap_plugin.github_core.collectors.github_collector.parser import parse_workflow_yaml
-from tap_plugin.github_core.collectors.github_collector.run_settings import GithubRunSettings, github_run_settings
+from tap_plugin.github_core.collectors.github_collector.run_settings import (
+    GithubRunSettings,
+    GithubSettingsError,
+    github_run_settings,
+)
 from tap_plugin.github_core.collectors.github_collector.secret import (
     api_base_url,
     configured_secret_ref,
@@ -177,7 +181,15 @@ def run_configuration_of(batch_id: str) -> tuple[str, GithubRunSettings]:
     )
     if row is None:
         raise RunConfigurationUnreadable(f"run configuration revision {history_id} is not in the history")
-    return str(row["secret_ref"] or ""), github_run_settings(row["settings"] or {})
+    try:
+        settings = github_run_settings(row["settings"] or {})
+    except GithubSettingsError as exc:
+        # A revision from before 0.16 (a not_configurable seed's `{}`), or one that no longer fits:
+        # the run's scope cannot be known, so nothing is probed under a guessed account.
+        raise RunConfigurationUnreadable(
+            f"run configuration revision {history_id} has settings this falsifier cannot read: {exc}"
+        ) from None
+    return str(row["secret_ref"] or ""), settings
 
 
 def _credential_of_run(batch_id: str) -> tuple[dict[str, Any], GithubAuth]:
