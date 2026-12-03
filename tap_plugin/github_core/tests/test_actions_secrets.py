@@ -25,6 +25,7 @@ from tap_plugin.github_core.collectors.github_collector.identity import (
     repository_id,
 )
 from tap_plugin.github_core.collectors.github_collector.parser import secret_names_in
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 from .envelopes import edge_from, edge_to
 
@@ -70,8 +71,9 @@ def _collector() -> GithubCollector:
     c = GithubCollector.__new__(GithubCollector)
     c._org_secret_reach = {}
     c.records: list[tuple[str, str, str]] = []  # type: ignore[attr-defined]
-    c.record_warn = lambda site, code, message, **kw: c.records.append(("warn", code, message))  # type: ignore[method-assign]
-    c.record_info = lambda site, code, message, **kw: c.records.append(("info", code, message))  # type: ignore[method-assign]
+    c._ctx = SpyContext()
+    c._ctx.report.on_warn = lambda site, code, message, **kw: c.records.append(("warn", code, message))  # type: ignore[method-assign]
+    c._ctx.report.on_info = lambda site, code, message, **kw: c.records.append(("info", code, message))  # type: ignore[method-assign]
     return c
 
 

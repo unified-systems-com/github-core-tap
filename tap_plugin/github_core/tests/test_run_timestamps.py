@@ -24,6 +24,7 @@ from tap_plugin.github_core.collectors.github_collector.collector import (
     COMPLETED_AT_IN_FLIGHT,
     GithubCollector,
 )
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 _REPO = "unified-systems-com/tap"
 _DIMS = {"git.host": "github.com", "github.surface": "actions", "github.observation": "execution"}
@@ -98,7 +99,8 @@ def _emit(run: dict[str, Any], jobs: list[dict[str, Any]] | None) -> tuple[dict[
     """Drive the run emitter the way `_collect_repo` does; return (run node, job nodes, warns)."""
     collector = GithubCollector.__new__(GithubCollector)
     warns: list[tuple] = []
-    collector.record_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
+    collector._ctx = SpyContext()
+    collector._ctx.report.on_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     collector._emit_run_with_jobs(_FakeClient(jobs), _REPO, run, _DIMS, nodes, edges)

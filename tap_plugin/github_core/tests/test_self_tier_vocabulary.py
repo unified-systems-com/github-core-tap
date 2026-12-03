@@ -53,6 +53,7 @@ from tap_grid.services import create_node
 
 from .envelopes import edge_to
 from tap_plugin.github_core.tests.conftest import dimension_view
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 
 def _create(type_slug: str, payload: dict):
@@ -817,10 +818,11 @@ class TestAppInventoryScope:
         # (level, site, code, message) — the message matters here: the fallback's whole job is to
         # SAY that the answer is about ourselves rather than about the account.
         collector.records: list[tuple] = []
-        collector.record_warn = lambda *a, **k: collector.records.append(
+        collector._ctx = SpyContext()
+        collector._ctx.report.on_warn = lambda *a, **k: collector.records.append(
             ("warn", *a[:3])
         )
-        collector.record_info = lambda *a, **k: collector.records.append(
+        collector._ctx.report.on_info = lambda *a, **k: collector.records.append(
             ("info", *a[:3])
         )
 
@@ -1367,8 +1369,9 @@ def _walk_one_repo(
 
     collector._auth = _AppOnlyAuth()
     warnings: list[tuple] = []
-    collector.record_warn = lambda *a, **k: warnings.append(a)
-    collector.record_info = lambda *a, **k: None
+    collector._ctx = SpyContext()
+    collector._ctx.report.on_warn = lambda *a, **k: warnings.append(a)
+    collector._ctx.report.on_info = lambda *a, **k: None
     monkeypatch.setattr(
         GithubCollector, "_fetch_run_window", lambda self, c, f, limit: list(runs or [])
     )

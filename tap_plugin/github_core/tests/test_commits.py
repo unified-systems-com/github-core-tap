@@ -28,6 +28,7 @@ from tap_grid.services import create_edge, create_node, write_batch
 
 from .envelopes import edge_from, edge_to, envelope_key
 from tap_plugin.github_core.tests.conftest import dimension_containment
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 
 def _create(type_slug: str, payload: dict):
@@ -268,7 +269,8 @@ class TestEmission:
         c = GithubCollector.__new__(GithubCollector)
         c._config = {"acme/widget": _repo_node()}
         c._default_refs = set()
-        c.record_warn = lambda *a, **k: None  # type: ignore[method-assign]
+        c._ctx = SpyContext()
+        c._ctx.report.on_warn = lambda *a, **k: None  # type: ignore[method-assign]
         return c
 
     @staticmethod

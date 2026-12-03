@@ -23,6 +23,7 @@ from tap_grid.services import create_edge, create_node
 
 from .envelopes import edge_from
 from tap_plugin.github_core.tests.conftest import dimension_view
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 
 def _create(type_slug: str, payload: dict):
@@ -35,8 +36,9 @@ def _create(type_slug: str, payload: dict):
 def _collector() -> GithubCollector:
     c = GithubCollector.__new__(GithubCollector)
     c.events = []  # type: ignore[attr-defined]
-    c.record_warn = lambda site, code, message, **kw: c.events.append(("warn", code, kw.get("message_data")))  # type: ignore[method-assign]
-    c.record_info = lambda site, code, message, **kw: c.events.append(("info", code, kw.get("message_data")))  # type: ignore[method-assign]
+    c._ctx = SpyContext()
+    c._ctx.report.on_warn = lambda site, code, message, **kw: c.events.append(("warn", code, kw.get("message_data")))  # type: ignore[method-assign]
+    c._ctx.report.on_info = lambda site, code, message, **kw: c.events.append(("info", code, kw.get("message_data")))  # type: ignore[method-assign]
     return c
 
 

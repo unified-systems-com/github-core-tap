@@ -35,6 +35,7 @@ from tap_grid.services import create_node
 
 from .envelopes import envelope_key
 from tap_plugin.github_core.tests.conftest import dimension_view
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 _FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "custom_properties.json").read_text())
 _OWNER = "unified-systems-com"
@@ -86,8 +87,9 @@ def _collector(*, account_type: str = "Organization", repos: tuple[str, ...] = (
     collector._repo_envelopes = {name: _repo_envelope(name) for name in repos}
     warns: list[tuple[Any, ...]] = []
     infos: list[tuple[Any, ...]] = []
-    collector.record_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
-    collector.record_info = lambda *a, **k: infos.append((a, k))  # type: ignore[method-assign]
+    collector._ctx = SpyContext()
+    collector._ctx.report.on_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
+    collector._ctx.report.on_info = lambda *a, **k: infos.append((a, k))  # type: ignore[method-assign]
     collector.warns = warns  # type: ignore[attr-defined]
     collector.infos = infos  # type: ignore[attr-defined]
     return collector

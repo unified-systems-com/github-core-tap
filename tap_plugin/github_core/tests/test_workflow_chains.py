@@ -17,6 +17,7 @@ from tap_plugin.github_core.collectors.github_collector.batch import node_envelo
 from tap_plugin.github_core.collectors.github_collector.collector import GithubCollector
 from tap_plugin.github_core.collectors.github_collector.identity import workflow_id, workflow_job_id
 from tap_plugin.github_core.collectors.github_collector.parser import parse_workflow_yaml, split_workflow_call
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 from tap_grid.exceptions import EdgePropertyValidationError
 from tap_grid.models import Entity
@@ -110,8 +111,9 @@ def _collector() -> GithubCollector:
     c = GithubCollector.__new__(GithubCollector)
     c._config = {}
     c.events = []  # type: ignore[attr-defined]
-    c.record_warn = lambda site, code, message, **kw: c.events.append(("warn", code))  # type: ignore[method-assign]
-    c.record_info = lambda site, code, message, **kw: c.events.append(("info", code))  # type: ignore[method-assign]
+    c._ctx = SpyContext()
+    c._ctx.report.on_warn = lambda site, code, message, **kw: c.events.append(("warn", code))  # type: ignore[method-assign]
+    c._ctx.report.on_info = lambda site, code, message, **kw: c.events.append(("info", code))  # type: ignore[method-assign]
     return c
 
 

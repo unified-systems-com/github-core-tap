@@ -41,6 +41,7 @@ from tap_grid.services import create_node
 
 from .envelopes import edge_from, edge_to, envelope_key
 from tap_plugin.github_core.tests.conftest import dimension_view
+from tap_plugin.github_core.tests.run_context_support import report_context
 
 EDGES_DIR = Path(github.__file__).parent.parent / "edges"
 
@@ -122,7 +123,7 @@ def _collector(auth: _Auth, *, account_type: str = "Organization", org_detail: d
     """A collector with just the state `_emit_collection_scope` reads, and the two account reads
     stubbed — the plan is derived from whatever `/orgs/{login}` answered."""
     c = GithubCollector.__new__(GithubCollector)
-    c.results = {"info": [], "warn": [], "error": []}
+    c._ctx = report_context()
     c.config = fake_config()
     c._auth = auth
     c._account_type = ""
@@ -158,7 +159,7 @@ def _collector(auth: _Auth, *, account_type: str = "Organization", org_detail: d
             ]
         )
 
-    c.submit_grift = _submit  # type: ignore[method-assign]
+    c._submit = _submit  # type: ignore[method-assign]
     return c, submitted
 
 
@@ -188,7 +189,7 @@ class TestEmission:
         # result told it the ref became, and that is a UUIDv7 nothing here can predict.
         assert isinstance(c._scope_uuid, UUID) and c._scope_uuid.version == 7
         assert str(c._scope_uuid) != str(collection_scope_id(job))
-        (event,) = c.results["info"]
+        (event,) = c._ctx.report.entries("info")
         assert event["message_code"] == "COLLECTION_SCOPE_ESTABLISHED"
         assert event["message_data"]["plan_source"] == "observed"
 
@@ -231,7 +232,7 @@ class TestEmission:
         assert fields["configuration"]["installation"] is None
         assert fields["plan"] == "unknown" and fields["configuration"]["plan_source"] == "no_owner"
         assert token not in json.dumps(submitted[0])
-        assert token not in json.dumps(c.results)
+        assert token not in json.dumps([c._ctx.report.entries(level) for level in ("info", "warn", "error")])
 
     def test_a_user_account_has_no_plan_to_read(self) -> None:
         c, submitted = _collector(_Auth(app=True, installation=_INSTALLATION), account_type="User")
@@ -300,19 +301,19 @@ class TestSelectionIsReturned:
     def test_app_selection_returned_is_the_recorded_one(self) -> None:
         c, _ = _collector(_Auth(app=True, installation=_INSTALLATION))
         returned = c._collect_installation_selection(self._Client([{"id": 101}, {"id": 102}]))
-        assert returned is c.results["info"][0]["message_data"]
+        assert returned == c._ctx.report.entries("info")[0]["message_data"]
         assert returned["repository_ids"] == [101, 102] and returned["complete"] is True
 
     def test_pat_selection_returned_is_the_recorded_one(self) -> None:
         c, _ = _collector(_Auth(app=False, pat_token="github_pat_" + "c3" * 12))
         returned = c._collect_installation_selection(self._Client([]))
-        assert returned is c.results["info"][0]["message_data"]
+        assert returned == c._ctx.report.entries("info")[0]["message_data"]
         assert returned["kind"] == "unknown" and returned["token_kind"] == "fine_grained"
 
     def test_a_refused_listing_returns_the_full_shape(self) -> None:
         c, _ = _collector(_Auth(app=True, installation=_INSTALLATION))
         returned = c._collect_installation_selection(self._Client([], status=403))
-        assert returned is c.results["warn"][0]["message_data"]
+        assert returned == c._ctx.report.entries("warn")[0]["message_data"]
         assert returned == {
             "credential": "app", "kind": "selected", "repository_ids": None, "count": None,
             "total_count": None, "complete": False, "status": 403,

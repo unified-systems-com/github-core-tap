@@ -1,6 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.15.1" # x-release-please-version
-requires_tap = ">=0.6.0"  # 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0 migration reset, tap#1397); the collectors declare RUN_CONFIGURATION (0.6.0 run configurations)
+requires_tap = ">=0.6.4"  # the run report (tap#1447): both collectors implement run(self, ctx); 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0 migration reset, tap#1397); the collectors declare RUN_CONFIGURATION (0.6.0 run configurations)
 slug = "github_core"
 name = "TAP GitHub Core"
 description = "GitHub Actions models — the pipeline as declared (workflows, jobs, rulesets, environments) and as run (runs, jobs, runners, caches) — and what it produces (releases, artifacts, packages)."

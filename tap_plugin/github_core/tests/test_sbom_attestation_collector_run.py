@@ -19,6 +19,7 @@ from tap_plugin.github_core.collectors.sbom_attestation_collector.errors import 
 )
 
 from tap_cares.tests.fakes import fake_config
+from tap_plugin.github_core.tests.run_context_support import report_context
 
 from .sbom_attestation_support import (
     DIGEST,
@@ -67,36 +68,42 @@ def _build(config_file, verifier=None, lister=None):
     Collector.verifier = verifier
     Collector.lister = lister
     collector = Collector(fake_config())
+    # The run context core would hand the collector (req-tap-cares-run-report); the test drives `run(ctx)` with it.
+    collector.ctx = report_context(Collector)  # type: ignore[attr-defined]
     collector.submitted = []  # type: ignore[attr-defined]
-    collector.submit_grift = lambda document, **kw: collector.submitted.append((document, kw))  # type: ignore[attr-defined,method-assign]
+    collector._submit = lambda document, **kw: collector.submitted.append((document, kw))  # type: ignore[attr-defined,method-assign]
     return collector
 
 
+def _all_diagnostics(collector) -> list:
+    return [entry for level in ("info", "warn", "error") for entry in collector.ctx.report.entries(level)]
+
+
 def _codes(collector, level):
-    return [e["message_code"] for e in collector.results[level]]
+    return [e["message_code"] for e in collector.ctx.report.entries(level)]
 
 
-def test_a_run_submits_one_batch_through_submit_grift_with_the_default_abort(config_file):
+def test_a_run_submits_one_batch_through_the_context_with_the_default_abort(config_file):
     collector = _build(config_file, RecordedVerifier({DIGEST: recorded_results()}), CountingLister({DIGEST: 2}))
-    collector.run()
+    collector.run(collector.ctx)
     (document, kwargs), = collector.submitted
     assert kwargs == {}  # on_rejection stays at its default, "abort"
     assert document["batches"][0]["batch_node"]["name"] == "SBOM vulnerabilities (verified attestations)"
     assert "SUBJECT_VERIFIED" in _codes(collector, "info") and "SBOM_BATCH_SUBMITTED" in _codes(collector, "info")
     assert _codes(collector, "warn") == [] and _codes(collector, "error") == []
-    assert collector.summary.startswith("1 subject(s): 94 open, 0 resolved")
+    assert collector.ctx.report.summary.startswith("1 subject(s): 94 open, 0 resolved")
 
 
 def test_an_attestation_outside_the_trust_list_is_a_warning_and_is_not_read(config_file):
     collector = _build(config_file, RecordedVerifier({DIGEST: recorded_results()}), CountingLister({DIGEST: 3}))
-    collector.run()
+    collector.run(collector.ctx)
     assert _codes(collector, "warn") == ["ATTESTATIONS_NOT_ON_TRUST_LIST"]
-    assert collector.results["warn"][0]["message_data"]["listed"] == 3
+    assert collector.ctx.report.entries("warn")[0]["message_data"]["listed"] == 3
 
 
 def test_an_unobserved_listing_is_a_warning_not_a_zero(config_file):
     collector = _build(config_file, RecordedVerifier({DIGEST: recorded_results()}), CountingLister({DIGEST: None}))
-    collector.run()
+    collector.run(collector.ctx)
     assert _codes(collector, "warn") == ["ATTESTATION_LISTING_UNOBSERVED"]
 
 
@@ -104,7 +111,7 @@ def test_a_refusal_aborts_loudly_and_submits_nothing(config_file):
     bad = make_item(cdx(2, []), EVIDENCE, cert={"issuer": "https://example.com"})
     collector = _build(config_file, RecordedVerifier({DIGEST: [bad]}), CountingLister({DIGEST: 1}))
     with pytest.raises(SbomAttestationError, match="Nothing was submitted"):
-        collector.run()
+        collector.run(collector.ctx)
     assert collector.submitted == []
     assert _codes(collector, "error") == ["ATTESTATION_REFUSED"]
 
@@ -112,7 +119,7 @@ def test_a_refusal_aborts_loudly_and_submits_nothing(config_file):
 def test_a_revision_never_scanned_submits_nothing_and_says_so(config_file):
     items = [make_item(cdx(1, None), PUBLISH)]
     collector = _build(config_file, RecordedVerifier({DIGEST: items}), CountingLister({DIGEST: 1}))
-    collector.run()
+    collector.run(collector.ctx)
     assert collector.submitted == []
     assert set(_codes(collector, "warn")) == {"CURRENT_REVISION_UNSCANNED", "NOTHING_TO_SUBMIT"}
 
@@ -125,7 +132,7 @@ def test_a_missing_or_invalid_config_aborts_before_anything_is_verified(tmp_path
     verifier = RecordedVerifier({})
     collector = _build(path, verifier, CountingLister({}))
     with pytest.raises(SbomAttestationError):
-        collector.run()
+        collector.run(collector.ctx)
     assert verifier.calls == [] and _codes(collector, "error") == ["CONFIG_UNUSABLE"]
 
 
@@ -136,7 +143,7 @@ def test_a_trust_list_that_names_no_signer_aborts(config_file, tmp_path):
     config_file.write_text(json.dumps(doc))
     collector = _build(config_file, RecordedVerifier({}), CountingLister({}))
     with pytest.raises(SbomAttestationError):
-        collector.run()
+        collector.run(collector.ctx)
     assert _codes(collector, "error") == ["CONFIG_UNUSABLE"]
 
 
@@ -170,12 +177,12 @@ def _patch_credential(monkeypatch, token="stand-in-value-one"):
 def test_without_injected_seams_the_collector_builds_them_from_the_collector_credential(config_file, monkeypatch):
     _patch_credential(monkeypatch)
     collector = _build(config_file)
-    collector.run()
+    collector.run(collector.ctx)
     assert _Built.verifiers == ["stand-in-value-one"]
     assert _Built.clients and _Built.clients[0]["token"] == "stand-in-value-one"
     assert len(collector.submitted) == 1
-    blob = json.dumps(collector.results)
-    assert "stand-in-value-one" not in blob and "stand-in-value-one" not in collector.summary
+    blob = json.dumps(_all_diagnostics(collector))
+    assert "stand-in-value-one" not in blob and "stand-in-value-one" not in collector.ctx.report.summary
 
 
 def test_a_credential_failure_aborts_without_echoing_secret_material(config_file, monkeypatch):
@@ -187,7 +194,7 @@ def test_a_credential_failure_aborts_without_echoing_secret_material(config_file
     monkeypatch.setattr(module, "resolve_github_secret", refuse)
     collector = _build(config_file)
     with pytest.raises(SbomAttestationError):
-        collector.run()
+        collector.run(collector.ctx)
     assert _codes(collector, "error") == ["SECRET_UNUSABLE"] and collector.submitted == []
 
 
@@ -200,7 +207,7 @@ def test_a_missing_gh_aborts_with_verifier_unavailable_as_the_reason(config_file
     monkeypatch.setattr(module, "GhCliVerifier", no_gh)
     collector = _build(config_file)
     with pytest.raises(SbomAttestationError, match="gh CLI"):
-        collector.run()
+        collector.run(collector.ctx)
     assert _codes(collector, "error") == ["VERIFIER_UNAVAILABLE"]
 
 
@@ -217,7 +224,7 @@ def test_the_verifier_the_collector_built_is_closed_even_when_the_run_is_refused
     monkeypatch.setattr(module, "GhCliVerifier", Refusing)
     collector = _build(config_file)
     with pytest.raises(SbomAttestationError):
-        collector.run()
+        collector.run(collector.ctx)
     assert built[0].closed
 
 
@@ -247,11 +254,11 @@ def _patch_sigstore_core_path(monkeypatch):
 def test_the_default_verifier_is_sigstore_core_built_from_the_collector_credential(config_file_default_verifier, monkeypatch):
     built = _patch_sigstore_core_path(monkeypatch)
     collector = _build(config_file_default_verifier)
-    collector.run()
+    collector.run(collector.ctx)
     assert len(collector.submitted) == 1
     assert built["verifier_fetcher"] is not None and built["fetcher_client"] is not None
     assert _Built.clients[0]["token"] == "stand-in-value-one"  # the one client the fetcher and the lister share
-    assert "stand-in-value-one" not in json.dumps(collector.results)
+    assert "stand-in-value-one" not in json.dumps(_all_diagnostics(collector))
 
 
 def test_sigstore_core_not_installed_aborts_with_verifier_unavailable_as_the_reason(config_file_default_verifier, monkeypatch):
@@ -263,7 +270,7 @@ def test_sigstore_core_not_installed_aborts_with_verifier_unavailable_as_the_rea
     monkeypatch.setattr(module, "SigstoreCoreVerifier", missing)
     collector = _build(config_file_default_verifier)
     with pytest.raises(SbomAttestationError, match="not installed"):
-        collector.run()
+        collector.run(collector.ctx)
     assert _codes(collector, "error") == ["VERIFIER_UNAVAILABLE"] and collector.submitted == []
 
 

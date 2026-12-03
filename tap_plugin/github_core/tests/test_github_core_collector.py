@@ -31,6 +31,7 @@ from tap_plugin.github_core.collectors.github_collector.secret import (
     api_base_url,
     initial_run_limit,
 )
+from tap_plugin.github_core.tests.run_context_support import report_context
 
 from tap_cares.tests.fakes import fake_config
 
@@ -111,7 +112,7 @@ class TestInstallationSelection:
         from tap_plugin.github_core.collectors.github_collector.collector import GithubCollector
 
         c = GithubCollector.__new__(GithubCollector)
-        c.results = {"info": [], "warn": [], "error": []}
+        c._ctx = report_context()
         c._auth = auth
         return c
 
@@ -147,7 +148,7 @@ class TestInstallationSelection:
         c = self._collector(self._Auth(app=True))
         client = self._Client([{"id": 1, "full_name": "o/a"}, {"id": 2, "full_name": "o/b"}])
         c._collect_installation_selection(client)
-        (event,) = c.results["info"]
+        (event,) = c._ctx.report.entries("info")
         assert event["message_code"] == "INSTALLATION_SELECTION"
         assert event["message_data"] == {
             "credential": "app", "kind": "selected", "repository_ids": [1, 2], "count": 2, "total_count": 2, "complete": True,
@@ -158,7 +159,7 @@ class TestInstallationSelection:
         c = self._collector(self._Auth(app=True, selection="all"))
         client = self._Client([{"id": 1}], total=3)
         c._collect_installation_selection(client)
-        (event,) = c.results["info"]
+        (event,) = c._ctx.report.entries("info")
         assert event["message_data"]["complete"] is False and event["message_data"]["total_count"] == 3
         assert "INCOMPLETE" in event["message"]
 
@@ -166,14 +167,14 @@ class TestInstallationSelection:
         c = self._collector(self._Auth(app=True))
         client = self._Client([{"id": 1}], complete=False)
         c._collect_installation_selection(client)
-        assert c.results["info"][0]["message_data"]["complete"] is False
+        assert c._ctx.report.entries("info")[0]["message_data"]["complete"] is False
 
     def test_a_refused_listing_is_recorded_with_the_declared_kind(self) -> None:
         c = self._collector(self._Auth(app=True))
         client = self._Client([], status=403)
         c._collect_installation_selection(client)
-        assert c.results["info"] == []
-        (warn,) = c.results["warn"]
+        assert c._ctx.report.entries("info") == []
+        (warn,) = c._ctx.report.entries("warn")
         assert warn["message_code"] == "INSTALLATION_SELECTION_UNREADABLE_403"
         # The full selection shape, observed-nothing fields null and `complete` false, so the
         # scope node reads "declared selected, members unobserved" (github-core#145).
@@ -188,7 +189,7 @@ class TestInstallationSelection:
         client = self._Client([{"id": 1}])
         client.get = lambda path, *, params=None: {"repositories": client.rows}  # no total_count
         c._collect_installation_selection(client)
-        (event,) = c.results["info"]
+        (event,) = c._ctx.report.entries("info")
         assert event["message_data"]["total_count"] is None and event["message_data"]["complete"] is False
 
     def test_any_pat_is_unknown_reach_and_the_token_never_lands(self) -> None:
@@ -199,7 +200,7 @@ class TestInstallationSelection:
         for token, token_kind in (("ghp_" + "x" * 36, "classic"), ("github_pat_" + "y" * 22, "fine_grained")):
             c = self._collector(self._Auth(app=False, pat_token=token))
             c._collect_installation_selection(self._Client([]))
-            (event,) = c.results["info"]
+            (event,) = c._ctx.report.entries("info")
             md = event["message_data"]
             assert md["credential"] == "pat" and md["token_kind"] == token_kind and md["kind"] == "unknown"
             assert md["repository_ids"] is None and md["complete"] is False
@@ -567,7 +568,7 @@ class TestAccountScope:
         from tap_plugin.github_core.collectors.github_collector.collector import GithubCollector
 
         c = GithubCollector.__new__(GithubCollector)  # no CollectorConfig needed for scope resolution
-        c.results = {"info": [], "warn": [], "error": []}
+        c._ctx = report_context()
         return c
 
     class _Client:
@@ -609,12 +610,12 @@ class TestAccountScope:
         client = self._Client(org_repos=["x/should-not-be-touched"])
         assert c._resolve_repos(client, None, ["notgeorge/samsite"]) == ["notgeorge/samsite"]
         assert client.calls == ["/repos/notgeorge/samsite"]
-        (event,) = c.results["info"]
+        (event,) = c._ctx.report.entries("info")
         assert event["message_code"] == "SCOPE_RESOLVED"
         assert event["message_data"] == {
             "configured": 1, "unreadable": [], "unresolved": [], "complete": True, "filtered": False,
         }
-        assert c.results["warn"] == [] and c.results["error"] == []
+        assert c._ctx.report.entries("warn") == [] and c._ctx.report.entries("error") == []
 
     def test_repos_only_listed_repo_not_found_aborts_as_a_config_error(self) -> None:
         """404 is 'does not exist OR not visible to this credential' — GitHub answers it for both.
@@ -625,10 +626,10 @@ class TestAccountScope:
         client = self._Client(repo_status={"notgeorge/typo": 404})
         with pytest.raises(GithubCollectorError):
             c._resolve_repos(client, None, ["notgeorge/samsite", "notgeorge/typo"])
-        (error,) = c.results["error"]
+        (error,) = c._ctx.report.entries("error")
         assert error["message_code"] == "SCOPE_REPO_NOT_FOUND" and "notgeorge/typo" in error["message"]
         assert "not allowed to see it" in error["message"] and "does not exist" not in error["message"].split("either")[0]
-        assert c.results["info"] == []  # no SCOPE_RESOLVED: the run stopped
+        assert c._ctx.report.entries("info") == []  # no SCOPE_RESOLVED: the run stopped
 
     def test_repos_only_listed_repo_this_credential_cannot_read_is_recorded_and_kept(self) -> None:
         c = self._collector()
@@ -636,10 +637,10 @@ class TestAccountScope:
         assert c._resolve_repos(client, None, ["notgeorge/samsite", "notgeorge/private"]) == [
             "notgeorge/samsite", "notgeorge/private",
         ]
-        (warn,) = c.results["warn"]
+        (warn,) = c._ctx.report.entries("warn")
         assert warn["message_code"] == "SCOPE_REPO_UNREADABLE_403"
         assert warn["message_data"] == {"repo": "notgeorge/private", "status": 403}
-        (event,) = c.results["info"]
+        (event,) = c._ctx.report.entries("info")
         assert event["message_data"]["unreadable"] == [{"repo": "notgeorge/private", "status": 403}]
         assert event["message_data"]["complete"] is True
 
@@ -653,10 +654,10 @@ class TestAccountScope:
         assert c._resolve_repos(client, None, ["notgeorge/samsite", "notgeorge/flaky"]) == [
             "notgeorge/samsite", "notgeorge/flaky",
         ]
-        (warn,) = c.results["warn"]
+        (warn,) = c._ctx.report.entries("warn")
         assert warn["message_code"] == f"SCOPE_REPO_UNRESOLVED_{status}"
         assert "not a statement about whether it exists" in warn["message"]
-        (event,) = c.results["info"]
+        (event,) = c._ctx.report.entries("info")
         assert event["message_data"]["unresolved"] == [{"repo": "notgeorge/flaky", "status": status}]
         assert event["message_data"]["unreadable"] == []
         assert event["message_data"]["complete"] is False and "INCOMPLETE" in event["message"]
@@ -666,7 +667,7 @@ class TestAccountScope:
         client = self._Client(org_repos=["o/a", "o/b", "o/c"])
         assert c._resolve_repos(client, "o", []) == ["o/a", "o/b", "o/c"]
         assert client.calls == ["/orgs/o/repos"]
-        (event,) = c.results["info"]
+        (event,) = c._ctx.report.entries("info")
         assert event["message_code"] == "SCOPE_ENUMERATED"
         assert event["message_data"] == {
             "owner": "o", "account_kind": "org", "enumerated": 3, "collecting": 3, "filtered": False, "complete": True,
@@ -677,21 +678,21 @@ class TestAccountScope:
         client = self._Client(org_repos=None, user_repos=["u/one"])
         assert c._resolve_repos(client, "u", []) == ["u/one"]
         assert client.calls == ["/orgs/u/repos", "/users/u/repos"]
-        assert c.results["info"][0]["message_data"]["account_kind"] == "user"
+        assert c._ctx.report.entries("info")[0]["message_data"]["account_kind"] == "user"
 
     def test_repos_filter_over_enumeration_with_unmatched_warning(self) -> None:
         c = self._collector()
         client = self._Client(org_repos=["o/a", "o/b"])
         assert c._resolve_repos(client, "o", ["o/b", "o/zzz"]) == ["o/b"]
-        (warn,) = c.results["warn"]
+        (warn,) = c._ctx.report.entries("warn")
         assert warn["message_code"] == "SCOPE_FILTER_UNMATCHED" and warn["message_data"]["unmatched"] == ["o/zzz"]
-        assert c.results["info"][0]["message_data"]["filtered"] is True
+        assert c._ctx.report.entries("info")[0]["message_data"]["filtered"] is True
 
     def test_incomplete_walk_is_labelled_not_hidden(self) -> None:
         c = self._collector()
         client = self._Client(org_repos=["o/a"], complete=False)
         c._resolve_repos(client, "o", [])
-        event = c.results["info"][0]
+        event = c._ctx.report.entries("info")[0]
         assert event["message_data"]["complete"] is False and "INCOMPLETE" in event["message"]
 
     def test_self_test_owner_access_bounded_to_one_walk(self, monkeypatch) -> None:
@@ -872,10 +873,10 @@ class TestPerRepoContainment:
         from tap_plugin.github_core.collectors.github_collector import collector as mod
 
         c = mod.GithubCollector.__new__(mod.GithubCollector)
-        c.results = {"info": [], "warn": [], "error": []}
-        c.record_warn(mod._SITE_COLLECTION_PARTIAL, "COLLECTION_PARTIAL", "x",
+        c._ctx = report_context()
+        c._ctx.report.warn(mod._SITE_COLLECTION_PARTIAL, "COLLECTION_PARTIAL", "x",
                       message_data={"collected": 18, "failed": ["o/bad"], "collection_complete": False})
-        (w,) = c.results["warn"]
+        (w,) = c._ctx.report.entries("warn")
         assert w["message_data"]["collection_complete"] is False
         assert w["message_data"]["collected"] == 18
 

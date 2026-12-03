@@ -20,6 +20,7 @@ from tap_plugin.github_core.collectors.github_collector.identity import (
     rule_suite_id,
     ruleset_id,
 )
+from tap_plugin.github_core.tests.run_context_support import SpyContext
 
 from tap_grid.registry import get_model_class
 
@@ -66,8 +67,9 @@ def _collect(client: _FakeClient, ref_uuids: dict[str, Any] | None = None):
     edges: list[dict] = []
     warns: list[tuple] = []
     infos: list[tuple] = []
-    collector.record_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
-    collector.record_info = lambda *a, **k: infos.append((a, k))  # type: ignore[method-assign]
+    collector._ctx = SpyContext()
+    collector._ctx.report.on_warn = lambda *a, **k: warns.append((a, k))  # type: ignore[method-assign]
+    collector._ctx.report.on_info = lambda *a, **k: infos.append((a, k))  # type: ignore[method-assign]
     collector._collect_rule_suites(
         client, "unified-systems-com/tap", {"git.host": "github.com"},
         ref_uuids or {}, nodes, edges,
