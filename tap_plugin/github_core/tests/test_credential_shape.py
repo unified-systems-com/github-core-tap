@@ -192,3 +192,85 @@ class TestCreateAppCarriesTheTokenThroughTheFold:
     def test_nothing_to_carry_writes_no_pat_block(self, create_app: ModuleType, tmp_path: Path) -> None:
         written = self._place(create_app, tmp_path, None)
         assert "pat" not in written["data"]
+
+    def test_the_key_is_never_group_or_world_readable(
+        self, create_app: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GHSA-p85m-3p9g-2cwg: with the loosest umask, no version of the envelope is ever readable by
+        group or others: not the file being written, not the placed one, not the superseded copy."""
+        import os
+        import stat
+
+        seen: list[int] = []
+        real_replace = os.replace
+
+        def _replace(src: object, dst: object) -> None:
+            if str(src).endswith(".tmp"):
+                seen.append(stat.S_IMODE(os.stat(src).st_mode))
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", _replace)
+        old = os.umask(0)
+        try:
+            self._place(create_app, tmp_path, {"kind": "github", "data": {"pat": {"token": "ghp_z"}}})
+        finally:
+            os.umask(old)
+        target = tmp_path / "github_core" / "collector.secret.json"
+        superseded = target.with_suffix(".json.superseded")
+        assert seen and all(mode & 0o077 == 0 for mode in seen), [oct(m) for m in seen]
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert stat.S_IMODE(superseded.stat().st_mode) == 0o600
+        assert not list(target.parent.glob(".*.tmp"))  # no staging file left behind
+
+    def test_an_old_loose_envelope_is_tightened_before_it_is_moved_aside(
+        self, create_app: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """PR #275 review round 2: an envelope left 0644 by the old code is 0600 at the moment it becomes
+        `.superseded`, never published under its old mode."""
+        import os
+        import stat
+
+        target = tmp_path / "github_core" / "collector.secret.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({"kind": "github", "data": {"pat": {"token": "ghp_old"}}}))
+        os.chmod(target, 0o644)
+        moved: list[int] = []
+        real_replace = os.replace
+
+        def _replace(src: object, dst: object) -> None:
+            if str(dst).endswith(".superseded"):
+                moved.append(stat.S_IMODE(os.stat(src).st_mode))
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", _replace)
+        create_app.place_envelope(
+            {"id": 7, "slug": "tap-observer", "pem": "-----BEGIN PEM-----"},
+            owner="acme",
+            api_base_url="https://api.github.com",
+            secrets_root=tmp_path,
+        )
+        assert moved == [0o600]
+
+    def test_a_symlinked_envelope_is_refused_and_its_target_untouched(
+        self, create_app: ModuleType, tmp_path: Path
+    ) -> None:
+        """PR #275 review: a symlink in the envelope's place is refused, so the tighten-to-0600 never follows it."""
+        import os
+        import stat
+
+        victim = tmp_path / "victim.txt"
+        victim.write_text("not a credential")
+        os.chmod(victim, 0o644)
+        target = tmp_path / "github_core" / "collector.secret.json"
+        target.parent.mkdir(parents=True)
+        target.symlink_to(victim)
+        with pytest.raises(SystemExit, match="not a regular file"):
+            create_app.place_envelope(
+                {"id": 7, "slug": "tap-observer", "pem": "-----BEGIN PEM-----"},
+                owner="acme",
+                api_base_url="https://api.github.com",
+                secrets_root=tmp_path,
+            )
+        assert stat.S_IMODE(victim.stat().st_mode) == 0o644
+        assert victim.read_text() == "not a credential"
+        assert target.is_symlink()
