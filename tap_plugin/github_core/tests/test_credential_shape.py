@@ -221,3 +221,27 @@ class TestCreateAppCarriesTheTokenThroughTheFold:
         assert stat.S_IMODE(target.stat().st_mode) == 0o600
         assert stat.S_IMODE(superseded.stat().st_mode) == 0o600
         assert not list(target.parent.glob(".*.tmp"))  # no staging file left behind
+
+    def test_a_symlinked_envelope_is_refused_and_its_target_untouched(
+        self, create_app: ModuleType, tmp_path: Path
+    ) -> None:
+        """PR #275 review: a symlink in the envelope's place is refused, so the tighten-to-0600 never follows it."""
+        import os
+        import stat
+
+        victim = tmp_path / "victim.txt"
+        victim.write_text("not a credential")
+        os.chmod(victim, 0o644)
+        target = tmp_path / "github_core" / "collector.secret.json"
+        target.parent.mkdir(parents=True)
+        target.symlink_to(victim)
+        with pytest.raises(SystemExit, match="not a regular file"):
+            create_app.place_envelope(
+                {"id": 7, "slug": "tap-observer", "pem": "-----BEGIN PEM-----"},
+                owner="acme",
+                api_base_url="https://api.github.com",
+                secrets_root=tmp_path,
+            )
+        assert stat.S_IMODE(victim.stat().st_mode) == 0o644
+        assert victim.read_text() == "not a credential"
+        assert target.is_symlink()

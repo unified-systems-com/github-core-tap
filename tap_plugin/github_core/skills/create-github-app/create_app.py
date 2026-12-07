@@ -207,6 +207,11 @@ def place_envelope(data: dict, *, owner: str, api_base_url: str, secrets_root: P
     target = secrets_root / "github_core" / "collector.secret.json"
     target.parent.mkdir(parents=True, exist_ok=True)
 
+    # Only a regular file is read, moved aside and tightened: a symlink here would make the chmod
+    # below change the permissions of whatever it points at (PR #275 review, Codex).
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise SystemExit(f"refusing to replace {target}: it is not a regular file (a symlink or a directory)")
+
     existing: dict = {}
     if target.exists():
         try:
