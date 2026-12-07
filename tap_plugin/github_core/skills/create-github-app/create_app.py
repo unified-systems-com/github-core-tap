@@ -207,21 +207,26 @@ def place_envelope(data: dict, *, owner: str, api_base_url: str, secrets_root: P
     target = secrets_root / "github_core" / "collector.secret.json"
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    # Only a regular file is read, moved aside and tightened: a symlink here would make the chmod
-    # below change the permissions of whatever it points at (PR #275 review, Codex).
-    if target.is_symlink() or (target.exists() and not target.is_file()):
-        raise SystemExit(f"refusing to replace {target}: it is not a regular file (a symlink or a directory)")
-
     existing: dict = {}
-    if target.exists():
+    if os.path.lexists(target):
+        # The old envelope holds a key too. It is opened without following a symlink, checked to be a
+        # regular file and tightened to 0600 through that descriptor BEFORE it is moved aside, so the
+        # superseded copy is never published under a looser mode and no symlink, however it got there or
+        # whenever it was swapped in, is ever followed by the chmod (PR #275 review, Codex rounds 1-2).
         try:
-            existing = json.loads(target.read_text())
-        except (OSError, ValueError):
-            existing = {}
+            fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise SystemExit(f"refusing to replace {target}: it is not a regular file ({exc.strerror})") from None
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise SystemExit(f"refusing to replace {target}: it is not a regular file")
+            os.fchmod(fh.fileno(), stat.S_IRUSR | stat.S_IWUSR)
+            try:
+                existing = json.loads(fh.read())
+            except ValueError:
+                existing = {}
         superseded = target.with_suffix(".json.superseded")
         target.replace(superseded)
-        # The old envelope holds a key too: never left looser than 0600, whatever mode it had.
-        superseded.chmod(stat.S_IRUSR | stat.S_IWUSR)
         print(f"  previous credential copied aside -> {superseded}")
         print("  delete it once verification passes")
 

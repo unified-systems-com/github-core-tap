@@ -222,6 +222,35 @@ class TestCreateAppCarriesTheTokenThroughTheFold:
         assert stat.S_IMODE(superseded.stat().st_mode) == 0o600
         assert not list(target.parent.glob(".*.tmp"))  # no staging file left behind
 
+    def test_an_old_loose_envelope_is_tightened_before_it_is_moved_aside(
+        self, create_app: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """PR #275 review round 2: an envelope left 0644 by the old code is 0600 at the moment it becomes
+        `.superseded`, never published under its old mode."""
+        import os
+        import stat
+
+        target = tmp_path / "github_core" / "collector.secret.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({"kind": "github", "data": {"pat": {"token": "ghp_old"}}}))
+        os.chmod(target, 0o644)
+        moved: list[int] = []
+        real_replace = os.replace
+
+        def _replace(src: object, dst: object) -> None:
+            if str(dst).endswith(".superseded"):
+                moved.append(stat.S_IMODE(os.stat(src).st_mode))
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", _replace)
+        create_app.place_envelope(
+            {"id": 7, "slug": "tap-observer", "pem": "-----BEGIN PEM-----"},
+            owner="acme",
+            api_base_url="https://api.github.com",
+            secrets_root=tmp_path,
+        )
+        assert moved == [0o600]
+
     def test_a_symlinked_envelope_is_refused_and_its_target_untouched(
         self, create_app: ModuleType, tmp_path: Path
     ) -> None:
