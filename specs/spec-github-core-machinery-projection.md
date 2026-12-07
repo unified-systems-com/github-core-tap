@@ -119,7 +119,7 @@ CI system of ONE repository present in the scene as nested machinery.
   `product-lines` or any job key in the module is a defect.
 - **Facts the cy data does not carry.** panel-graph copies spine fields only (label, entity_type,
   icon, dimensions, tags) and an edge's type onto `label`; the module fetches `job_key`, `needs`,
-  `permissions`, `configuration` and ref kinds through `/api/v1/gryphon/execute` (one type-scan
+  `permissions`, `configuration` and ref kinds through `/api/tap_grid/gryphon/execute` (one type-scan
   per type, `WHERE x.data.full_name = $repo`) and matches edges by `edge_type` OR `label`.
 - **Rendering notes (observed 2026-09-02):** the pipelines column uses the ranked layout's flowed
   columns (`columnLayout: "flow"`, tap#293) so seventeen workflow boxes read as trigger-class rows

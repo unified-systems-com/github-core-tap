@@ -33,7 +33,7 @@ import {projectNested} from "/static/tap_viz/js/runtime/nested-projection.js";
 import {applyStandardChrome, placeParentLabels, parentLabelInset} from "/static/tap_viz/js/runtime/chrome.js";
 import {applyStack, settleStacks} from "/static/tap_viz/js/runtime/stack.js";
 
-const GRYPHON_URL = "/api/v1/gryphon/execute";
+const GRYPHON_URL = "/api/tap_grid/gryphon/execute";
 
 const T = {
     workflow: "github_core__github_workflow",

@@ -114,7 +114,7 @@ keys warn.
   with the jobs its `DEFINES_JOB` edges reach. No workflow: `anatomy_no_workflow` warning, nothing
   positioned. Several: each laid out as its own box.
 - **Facts.** Configuration (jobs, steps, `needs`, `uses`, `if`), the jobs' `job_key`s and the runs'
-  artifacts are fetched through `/api/v1/gryphon/execute` — the cy data carries spine fields only.
+  artifacts are fetched through `/api/tap_grid/gryphon/execute` — the cy data carries spine fields only.
 - **Ranking.** Rank = longest `needs:` path from a root, computed from the file's `jobs[].needs`
   against the job cards in the scene. A job whose need is not a job in the scene, or that sits on a
   cycle, is placed in a trailing *unresolved* column with a dashed red border and an
