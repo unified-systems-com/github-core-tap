@@ -192,3 +192,32 @@ class TestCreateAppCarriesTheTokenThroughTheFold:
     def test_nothing_to_carry_writes_no_pat_block(self, create_app: ModuleType, tmp_path: Path) -> None:
         written = self._place(create_app, tmp_path, None)
         assert "pat" not in written["data"]
+
+    def test_the_key_is_never_group_or_world_readable(
+        self, create_app: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GHSA-p85m-3p9g-2cwg: with the loosest umask, no version of the envelope is ever readable by
+        group or others: not the file being written, not the placed one, not the superseded copy."""
+        import os
+        import stat
+
+        seen: list[int] = []
+        real_replace = os.replace
+
+        def _replace(src: object, dst: object) -> None:
+            if str(src).endswith(".tmp"):
+                seen.append(stat.S_IMODE(os.stat(src).st_mode))
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", _replace)
+        old = os.umask(0)
+        try:
+            self._place(create_app, tmp_path, {"kind": "github", "data": {"pat": {"token": "ghp_z"}}})
+        finally:
+            os.umask(old)
+        target = tmp_path / "github_core" / "collector.secret.json"
+        superseded = target.with_suffix(".json.superseded")
+        assert seen and all(mode & 0o077 == 0 for mode in seen), [oct(m) for m in seen]
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert stat.S_IMODE(superseded.stat().st_mode) == 0o600
+        assert not list(target.parent.glob(".*.tmp"))  # no staging file left behind

@@ -162,6 +162,27 @@ def convert(code: str, api_base_url: str) -> dict:
         return json.loads(response.read().decode("utf-8"))
 
 
+def _write_private(target: Path, text: str) -> None:
+    """Write ``text`` to ``target`` without the file ever existing under a looser mode than 0600.
+
+    The bytes go to a fresh sibling created with ``O_CREAT | O_EXCL`` and mode 0600 (the umask can only
+    tighten it), then ``os.replace`` swaps it onto ``target`` in one step. Writing first and chmod-ing
+    after left the App private key readable under the umask's default mode for a moment
+    (GHSA-p85m-3p9g-2cwg).
+    """
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def place_envelope(data: dict, *, owner: str, api_base_url: str, secrets_root: Path) -> Path:
     # `owner` names the observed account in the envelope's DESCRIPTION only. The envelope carries
     # no scope: since github_core 0.16 the collector refuses an envelope that does
@@ -194,6 +215,8 @@ def place_envelope(data: dict, *, owner: str, api_base_url: str, secrets_root: P
             existing = {}
         superseded = target.with_suffix(".json.superseded")
         target.replace(superseded)
+        # The old envelope holds a key too: never left looser than 0600, whatever mode it had.
+        superseded.chmod(stat.S_IRUSR | stat.S_IWUSR)
         print(f"  previous credential copied aside -> {superseded}")
         print("  delete it once verification passes")
 
@@ -225,8 +248,7 @@ def place_envelope(data: dict, *, owner: str, api_base_url: str, secrets_root: P
             "app": app_block,
         },
     }
-    target.write_text(json.dumps(envelope, indent=2) + "\n")
-    target.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    _write_private(target, json.dumps(envelope, indent=2) + "\n")
     return target
 
 
