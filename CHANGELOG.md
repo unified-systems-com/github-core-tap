@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.15.4](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.3...v0.15.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* **skills:** create-github-app writes the App private key 0600 from the start ([47f0014](https://github.com/unified-systems-com/github-core-tap/commit/47f0014c135f32252b0ded57cc64525fc6b51989))
+* **skills:** create-github-app writes the App private key 0600 from the start ([1b37247](https://github.com/unified-systems-com/github-core-tap/commit/1b37247377dc4fbdc86a9adbd43a1fff50614928))
+* **skills:** refuse a symlinked credential envelope before tightening it (PR [#275](https://github.com/unified-systems-com/github-core-tap/issues/275) review) ([a0e0df9](https://github.com/unified-systems-com/github-core-tap/commit/a0e0df9902a3ca3982c16b2d79f26a6802f9073b))
+* **skills:** tighten the old envelope through a no-follow descriptor before moving it aside (PR [#275](https://github.com/unified-systems-com/github-core-tap/issues/275) review round 2) ([8b827ed](https://github.com/unified-systems-com/github-core-tap/commit/8b827ed72621a0f74e5cb1d4b8ba8268138ccc3c))
+
 ## [0.15.3](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.2...v0.15.3) (2026-12-03)
 
 
