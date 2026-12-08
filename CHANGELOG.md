@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.15.5](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.4...v0.15.5) (2026-12-08)
+
+
+### Bug Fixes
+
+* call TAP's API at /api/tap_grid/ instead of the /api/v1/ transition ([8dcf561](https://github.com/unified-systems-com/github-core-tap/commit/8dcf561c0b10d57fb5778ed3168385ddd3bb4ada))
+* raise the tap floor to v0.7.1 (tap[#1760](https://github.com/unified-systems-com/github-core-tap/issues/1760)); sigstore_core v0.7.0, git_core and identity_core v0.2.1, compliance_core v0.9.3, computing_core v0.13.1 ([7769783](https://github.com/unified-systems-com/github-core-tap/commit/7769783d3d0fa0966f822a4e86db45bdba402119))
+* raise the tap floor to v0.7.1 (tap[#1760](https://github.com/unified-systems-com/github-core-tap/issues/1760)); sigstore_core v0.7.0, git_core and identity_core v0.2.1, compliance_core v0.9.3, computing_core v0.13.1 ([98a0f5f](https://github.com/unified-systems-com/github-core-tap/commit/98a0f5fb9fb8658b4dc563ebef02a0a0749d9db9))
+* refuse a scratch environment that does not set every variable gh needs ([0f32c7a](https://github.com/unified-systems-com/github-core-tap/commit/0f32c7a3cae739aed98e65a8de76347a5081ff8b))
+
 ## [0.15.4](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.3...v0.15.4) (2026-12-07)
 
 

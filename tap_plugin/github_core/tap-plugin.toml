@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.15.4" # x-release-please-version
+plugin_version = "0.15.5" # x-release-please-version
 requires_tap = ">=0.7.1"  # the boot-record identity block (tap#1759), ctx.scratch_env() for the SBOM attestation verifiers (req-tap-plugin-datadir-scratch-env) and the fleet floor (tap#1760); the run report (tap#1447): both collectors implement run(self, ctx); 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0 migration reset, tap#1397); the collectors declare RUN_CONFIGURATION (0.6.0 run configurations)
 slug = "github_core"
 name = "TAP GitHub Core"
@@ -121,4 +121,4 @@ run_configuration = "grift/run-configuration.grift.json"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "0ac92c04431b7b88d30d71032e1a4aa0aea2b551dd8b28e707307973ab73baee"
+sha256 = "07e7ea0cbfe1c5fcbf097e3c79b3ed7a769691237e4ec40b35b306b17ead8567"
