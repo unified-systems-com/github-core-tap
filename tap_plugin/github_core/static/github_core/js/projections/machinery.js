@@ -39,7 +39,7 @@ import {projectNested, ELEVATION_HIDDEN_CLASS} from "/static/tap_viz/js/runtime/
 import {applyStack} from "/static/tap_viz/js/runtime/stack.js";
 import {applyStandardChrome, placeParentLabels, parentLabelInset} from "/static/tap_viz/js/runtime/chrome.js";
 
-const GRYPHON_URL = "/api/v1/gryphon/execute";
+const GRYPHON_URL = "/api/tap_grid/gryphon/execute";
 
 const T = {
     platform: "github_core__github_platform",

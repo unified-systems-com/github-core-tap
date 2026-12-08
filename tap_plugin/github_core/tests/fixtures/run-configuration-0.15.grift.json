@@ -30,7 +30,7 @@
             "entity_type": "run_configuration",
             "name": "GitHub Core Collector",
             "dimensions": {
-              "tap_cares": "run_configuration"
+              "tap.cares": "run_configuration"
             }
           },
           "node": {
@@ -47,7 +47,7 @@
             "entity_type": "run_configuration",
             "name": "GitHub Core SBOM Attestation Collector",
             "dimensions": {
-              "tap_cares": "run_configuration"
+              "tap.cares": "run_configuration"
             }
           },
           "node": {

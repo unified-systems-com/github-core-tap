@@ -416,7 +416,12 @@ class _WasNotConfigurable(CollectorBase):
 
 
 def _grid_that_ran_0_15() -> Any:
-    """Seed both 0.15 not_configurable configurations as 0.15's own bundle did; return the bootloader."""
+    """Seed both 0.15 not_configurable configurations as 0.15's own bundle did; return the bootloader.
+
+    The fixture names the CARES dimension `tap.cares`, as core v0.7.1 declares it: tap#1659 renamed `tap_cares`
+    keeping the Dimension node's id, so an upgraded grid's rows carry the same node under the new name, and a
+    seed that spells the old name is refused on a current core.
+    """
     from tap_auth.actors import BOOTLOADER, get_builtin_actor
     from tap_grid.grift import grift_import
     from tap_grid.seed_scope import plugin_seed_scope

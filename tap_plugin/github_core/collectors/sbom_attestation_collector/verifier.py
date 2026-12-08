@@ -13,7 +13,12 @@ Two implementations sit behind the seam, chosen by the collector config's ``veri
 * ``GhCliVerifier`` runs the same command, with the same flags, that tap's own workflow
   (``sbom-vulnerability-evidence.yml``) runs per trust-list entry, and is the only code in this plugin that
   starts a process. The token reaches the child process through its environment only and is scrubbed from
-  anything recorded. It stays as the alternative for a host where the in-process verifier cannot run.
+  anything recorded. The child's HOME, TMPDIR and XDG homes are the run's own scratch (``ctx.scratch_env()``,
+  tap's req-tap-plugin-datadir-scratch-env), so whatever ``gh`` keeps there dies with the run. It stays as the
+  alternative for a host where the in-process verifier cannot run.
+
+``SigstoreCoreVerifier`` hands the run context to ``sigstore_core`` (``run_context=ctx``, sigstore-core 0.7.0), which
+keeps its TUF trust-root cache in the same scratch itself; this plugin makes no directory for it.
 
 Both return the shape ``gh attestation verify --format json`` prints, so ``attestations.check_item`` holds either
 one to the trust list the same way.
@@ -25,17 +30,23 @@ import json
 import os
 import shutil
 import subprocess  # nosec B404 - the one place a process is started; arguments are a list, never a shell string
-import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping
-from typing import Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from ..github_collector.api_client import GithubAPIError, GithubClient
 from .attestations import OIDC_ISSUER, PREDICATE_TYPE
 from .config import Subject, TrustedSigner
 from .errors import VerifierUnavailable
 
+if TYPE_CHECKING:
+    from tap_cares.run_context import RunContext
+
 _NOTE_MAX = 300
+
+#: The child-process variables ``ctx.scratch_env()`` sets (tap's req-tap-plugin-datadir-scratch-env): gh's home, its
+#: temporary directory and the XDG homes. ``GhCliVerifier`` refuses a scratch environment missing any of them.
+SCRATCH_ENV_VARS: tuple[str, ...] = ("HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
 
 
 class VerifyResult(NamedTuple):
@@ -53,7 +64,9 @@ class AttestationVerifier(Protocol):
 class GhCliVerifier:
     """``gh attestation verify oci://<image>@<digest> --owner <o> --cert-identity <signer> ... --format json``."""
 
-    def __init__(self, *, token: str, executable: str | None = None, timeout: float = 180.0) -> None:
+    def __init__(
+        self, *, token: str, run_context: RunContext, executable: str | None = None, timeout: float = 180.0
+    ) -> None:
         found = executable or shutil.which("gh")
         if not found:
             raise VerifierUnavailable("the gh CLI is not on PATH, so no attestation can be verified")
@@ -62,10 +75,19 @@ class GhCliVerifier:
         self._gh = os.path.abspath(found)
         self._token = token
         self._timeout = timeout
-        self._home = tempfile.TemporaryDirectory(prefix="gh-sbom-verify-")
+        # HOME, TMPDIR and the XDG homes, each a directory inside the run's scratch, which core removes when the
+        # run ends (tap's req-tap-plugin-datadir-scratch-env). Nothing here makes or removes a directory itself.
+        from tap_plugins.datadir import ScratchUnavailable
 
-    def close(self) -> None:
-        self._home.cleanup()
+        try:
+            self._scratch_env = {str(k): str(v) for k, v in run_context.scratch_env().items()}
+        except ScratchUnavailable as exc:  # a context with no run, a run that ended, or an unusable volume
+            raise VerifierUnavailable(f"the run has no scratch for gh's home: {exc}") from exc
+        # Every variable that would otherwise send gh (or a library under it) to a host default such as /tmp or
+        # ~/.cache must come from the run's scratch; a partial mapping refuses rather than run half-contained.
+        missing = [name for name in SCRATCH_ENV_VARS if not self._scratch_env.get(name)]
+        if missing:
+            raise VerifierUnavailable(f"the run's scratch_env() does not set {', '.join(missing)}, so gh cannot run")
 
     def argv(self, subject: Subject, signer: TrustedSigner) -> list[str]:
         """The command, exactly as tap's evidence workflow builds it (no token in it)."""
@@ -92,7 +114,7 @@ class GhCliVerifier:
     def verify(self, subject: Subject, signer: TrustedSigner) -> VerifyResult:
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": self._home.name,
+            **self._scratch_env,
             "GH_TOKEN": self._token,
             "GH_PROMPT_DISABLED": "1",
             "GH_NO_UPDATE_NOTIFIER": "1",
@@ -216,6 +238,7 @@ class SigstoreCoreVerifier:
         self,
         fetcher: AttestationFetcher,
         *,
+        run_context: RunContext,
         verify_dsse: Callable[..., Any] | None = None,
         extract_predicate: Callable[..., Any] | None = None,
         policy_factory: Callable[..., Any] | None = None,
@@ -226,6 +249,9 @@ class SigstoreCoreVerifier:
             extract_predicate = extract_predicate or loaded_extract
             policy_factory = policy_factory or loaded_policy
         self._fetcher = fetcher
+        # The calling run's context, handed on to verify_dsse_bundle (sigstore-core 0.7.0 requires it): sigstore_core
+        # asks it for scratch_env() and keeps the TUF trust-root cache in the run's scratch.
+        self._run_context = run_context
         self._verify_dsse = verify_dsse
         self._extract = extract_predicate
         self._policy = policy_factory
@@ -245,7 +271,9 @@ class SigstoreCoreVerifier:
         items: list[Any] = []
         dropped: Counter[str] = Counter()
         for bundle in listing.bundles:
-            outcome = self._verify_dsse(json.dumps(bundle).encode("utf-8"), policy=policy)
+            outcome = self._verify_dsse(
+                json.dumps(bundle).encode("utf-8"), policy=policy, run_context=self._run_context
+            )
             if outcome.signature_verified is not True:
                 code = outcome.failure_code or "unverified"
                 if code == "unexpected":

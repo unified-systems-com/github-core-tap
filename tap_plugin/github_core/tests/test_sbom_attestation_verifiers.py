@@ -65,10 +65,13 @@ class FakeSigstoreCore:
 
     def __init__(self, override: dict[str, Any] | None = None) -> None:
         self.policies: list[FakePolicy] = []
+        self.run_contexts: list[Any] = []
         self.override = override or {}
 
-    def verify_dsse(self, bundle_bytes: bytes, *, policy: FakePolicy) -> Any:
+    def verify_dsse(self, bundle_bytes: bytes, *, policy: FakePolicy, run_context: Any) -> Any:
+        """sigstore-core 0.7.0's signature: `run_context` is required, as the real one requires it."""
         self.policies.append(policy)
+        self.run_contexts.append(run_context)
         bundle = json.loads(bundle_bytes)
         cert = _cert_of(bundle)
         payload = base64.b64decode(bundle["dsseEnvelope"]["payload"])
@@ -110,11 +113,19 @@ class StaticFetcher:
         return self.listing
 
 
+#: Stands in for the calling run's context; the fakes only record that it arrives.
+RUN_CONTEXT = object()
+
+
 def _verifier(fetcher: Any = None, core: FakeSigstoreCore | None = None) -> tuple[SigstoreCoreVerifier, FakeSigstoreCore]:
     core = core or FakeSigstoreCore()
     fetcher = fetcher or StaticFetcher(_bundles())
     return SigstoreCoreVerifier(
-        fetcher, verify_dsse=core.verify_dsse, extract_predicate=core.extract_predicate, policy_factory=FakePolicy
+        fetcher,
+        run_context=RUN_CONTEXT,  # type: ignore[arg-type]
+        verify_dsse=core.verify_dsse,
+        extract_predicate=core.extract_predicate,
+        policy_factory=FakePolicy,
     ), core
 
 
@@ -174,6 +185,13 @@ class TestSigstoreCoreVerifier:
         assert [att.check_item(i, subject_digest=DIGEST, signer=PUBLISH).version for i in publish.items] == [1]
         assert len(core.policies) == 4  # every bundle is offered to every signer's policy
 
+    def test_every_verification_is_handed_the_calling_runs_context(self):
+        """sigstore-core 0.7.0 keeps its TUF cache in the run's scratch, so each call carries `run_context=ctx`."""
+        verifier, core = _verifier()
+        verifier.verify(SUBJECT, EVIDENCE)
+        verifier.verify(SUBJECT, PUBLISH)
+        assert len(core.run_contexts) == 4 and all(ctx is RUN_CONTEXT for ctx in core.run_contexts)
+
     def test_what_comes_back_has_the_shape_check_item_reads_and_carries_the_verified_certificate(self):
         verifier, _ = _verifier()
         (item,) = verifier.verify(SUBJECT, EVIDENCE).items
@@ -196,8 +214,8 @@ class TestSigstoreCoreVerifier:
         core = FakeSigstoreCore()
         original = core.verify_dsse
 
-        def failing(bundle_bytes, *, policy):
-            result = original(bundle_bytes, policy=policy)
+        def failing(bundle_bytes, *, policy, run_context):
+            result = original(bundle_bytes, policy=policy, run_context=run_context)
             if result.signature_verified:
                 return SimpleNamespace(**{**vars(result), "signature_verified": False, "failure_code": "signature", "payload": b""})
             return result
@@ -215,7 +233,7 @@ class TestSigstoreCoreVerifier:
 
     def test_a_verifier_that_could_not_run_is_unavailable_not_empty(self):
         core = FakeSigstoreCore()
-        core.verify_dsse = lambda b, *, policy: SimpleNamespace(
+        core.verify_dsse = lambda b, *, policy, run_context: SimpleNamespace(
             signature_verified=False, failure_code="unexpected", failure_detail="TUF refresh failed: network unreachable"
         )
         verifier, _ = _verifier(core=core)
@@ -224,7 +242,7 @@ class TestSigstoreCoreVerifier:
 
     def test_an_unparseable_bundle_is_a_drop(self):
         core = FakeSigstoreCore()
-        core.verify_dsse = lambda b, *, policy: SimpleNamespace(signature_verified=None, failure_code="bundle_parse", failure_detail="x")
+        core.verify_dsse = lambda b, *, policy, run_context: SimpleNamespace(signature_verified=None, failure_code="bundle_parse", failure_detail="x")
         verifier, _ = _verifier(core=core)
         result = verifier.verify(SUBJECT, EVIDENCE)
         assert result.items == [] and "bundle_parse" in result.note

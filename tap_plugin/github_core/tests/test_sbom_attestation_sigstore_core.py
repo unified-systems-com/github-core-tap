@@ -31,6 +31,7 @@ from tap_plugin.github_core.collectors.sbom_attestation_collector.verifier impor
 
 from .sbom_attestation_support import DIGEST, IMAGE, TRUST_LIST, RecordedVerifier, recorded_results, sbom_settings  # noqa: E402
 from .sbom_attestation_support import grift_content as _content  # noqa: E402
+from .run_context_support import scratch_run  # noqa: E402
 
 ROOT = Path(__file__).parent / "fixtures" / "sigstore-public-good-trusted-root.json"
 SIGNERS = cfg.load_trusted_signers(TRUST_LIST)
@@ -48,8 +49,15 @@ class _Fetcher:
 
 @pytest.fixture(autouse=True)
 def offline_trust_root(monkeypatch):
+    # sigstore-core 0.7.0's slot takes the run's context (its TUF cache lives in that run's scratch).
     verifier = Verifier(trusted_root=TrustedRoot.from_file(str(ROOT)))
-    monkeypatch.setattr(sigstore_verify, "_get_verifier", lambda: verifier)
+    monkeypatch.setattr(sigstore_verify, "_get_verifier", lambda run_context: verifier)
+
+
+@pytest.fixture
+def run_context(tmp_path):
+    """A real tap_cares RunContext (sigstore_core refuses anything else) whose scratch is a test directory."""
+    return scratch_run(tmp_path)
 
 
 def _bundles():
@@ -60,14 +68,14 @@ def _config():
     return cfg.parse_config(sbom_settings())
 
 
-def test_each_trust_list_entry_verifies_exactly_its_own_recorded_bundle():
-    verifier = SigstoreCoreVerifier(_Fetcher(_bundles()))
+def test_each_trust_list_entry_verifies_exactly_its_own_recorded_bundle(run_context):
+    verifier = SigstoreCoreVerifier(_Fetcher(_bundles()), run_context=run_context)
     assert len(verifier.verify(SUBJECT, EVIDENCE).items) == 1  # revision 2, signer digest pinned
     assert len(verifier.verify(SUBJECT, PUBLISH).items) == 1  # revision 1, transitional (no pin)
 
 
-def test_the_pipeline_on_really_verified_bundles_equals_the_pipeline_on_the_recorded_gh_output():
-    real = run_pipeline(_config(), SIGNERS, SigstoreCoreVerifier(_Fetcher(_bundles())))
+def test_the_pipeline_on_really_verified_bundles_equals_the_pipeline_on_the_recorded_gh_output(run_context):
+    real = run_pipeline(_config(), SIGNERS, SigstoreCoreVerifier(_Fetcher(_bundles()), run_context=run_context))
     recorded = run_pipeline(_config(), SIGNERS, RecordedVerifier({DIGEST: recorded_results()}))
     assert real.subjects == recorded.subjects
     assert _content(real.grift.document) == _content(recorded.grift.document)
@@ -75,16 +83,22 @@ def test_the_pipeline_on_really_verified_bundles_equals_the_pipeline_on_the_reco
     assert (outcome.current_version, outcome.superseded_versions) == (2, (1,))
 
 
-def test_a_wrong_pin_in_the_trust_list_verifies_nothing():
+def test_a_wrong_pin_in_the_trust_list_verifies_nothing(run_context):
     wrong = cfg.TrustedSigner(EVIDENCE.id, EVIDENCE.repository, EVIDENCE.workflow_path, EVIDENCE.ref, "0" * 40, False)
-    result = SigstoreCoreVerifier(_Fetcher(_bundles())).verify(SUBJECT, wrong)
+    result = SigstoreCoreVerifier(_Fetcher(_bundles()), run_context=run_context).verify(SUBJECT, wrong)
     assert result.items == [] and "policy_mismatch" in result.note
 
 
-def test_a_tampered_payload_verifies_nothing_even_for_the_right_signer():
+def test_a_tampered_payload_verifies_nothing_even_for_the_right_signer(run_context):
     bundles = _bundles()
     for bundle in bundles:
         payload = bundle["dsseEnvelope"]["payload"]
         bundle["dsseEnvelope"]["payload"] = payload[:-8] + ("A" if payload[-8] != "A" else "B") + payload[-7:]
-    result = SigstoreCoreVerifier(_Fetcher(bundles)).verify(SUBJECT, EVIDENCE)
+    result = SigstoreCoreVerifier(_Fetcher(bundles), run_context=run_context).verify(SUBJECT, EVIDENCE)
     assert result.items == [] and "signature" in result.note
+
+
+def test_anything_but_a_run_context_is_a_caller_error_not_a_verdict():
+    """sigstore-core 0.7.0 refuses a missing or foreign run context with TypeError; the verifier does not swallow it."""
+    with pytest.raises(TypeError, match="run_context"):
+        SigstoreCoreVerifier(_Fetcher(_bundles()), run_context=object()).verify(SUBJECT, EVIDENCE)  # type: ignore[arg-type]
