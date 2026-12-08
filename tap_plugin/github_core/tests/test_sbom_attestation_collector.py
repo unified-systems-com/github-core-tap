@@ -498,6 +498,25 @@ class TestGhCliVerifierScratch:
             GhCliVerifier(token="t", run_context=report_context(), executable=sys.executable)
         assert list(system_tmp.iterdir()) == []
 
+    @pytest.mark.parametrize("dropped", ["HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"])
+    def test_a_partial_scratch_environment_is_refused_not_run_half_contained(self, tmp_path, dropped):
+        class Partial(ScratchRun):
+            def scratch_env(self) -> dict[str, str]:
+                env = super().scratch_env()
+                del env[dropped]
+                return env
+
+        run_dir = tmp_path / "run"
+        run_dir.mkdir(mode=0o700)
+        with pytest.raises(VerifierUnavailable, match=dropped):
+            GhCliVerifier(token="t", run_context=Partial(run_dir), executable=sys.executable)
+
+    def test_the_required_variables_are_the_ones_core_sets(self):
+        from tap_plugin.github_core.collectors.sbom_attestation_collector.verifier import SCRATCH_ENV_VARS
+        from tap_plugins.datadir._scratch import SCRATCH_ENV_DIRS
+
+        assert set(SCRATCH_ENV_VARS) == set(SCRATCH_ENV_DIRS)
+
     def test_the_scratch_is_asked_of_the_run_once(self, tmp_path):
         run = scratch_run(tmp_path)
         v = GhCliVerifier(token="t", run_context=run, executable=self._script(tmp_path, 'printf "[]"'))

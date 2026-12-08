@@ -44,6 +44,10 @@ if TYPE_CHECKING:
 
 _NOTE_MAX = 300
 
+#: The child-process variables ``ctx.scratch_env()`` sets (tap's req-tap-plugin-datadir-scratch-env): gh's home, its
+#: temporary directory and the XDG homes. ``GhCliVerifier`` refuses a scratch environment missing any of them.
+SCRATCH_ENV_VARS: tuple[str, ...] = ("HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+
 
 class VerifyResult(NamedTuple):
     items: list[Any]
@@ -79,8 +83,11 @@ class GhCliVerifier:
             self._scratch_env = {str(k): str(v) for k, v in run_context.scratch_env().items()}
         except ScratchUnavailable as exc:  # a context with no run, a run that ended, or an unusable volume
             raise VerifierUnavailable(f"the run has no scratch for gh's home: {exc}") from exc
-        if not self._scratch_env.get("HOME"):
-            raise VerifierUnavailable("the run's scratch_env() does not set HOME, so gh has no home")
+        # Every variable that would otherwise send gh (or a library under it) to a host default such as /tmp or
+        # ~/.cache must come from the run's scratch; a partial mapping refuses rather than run half-contained.
+        missing = [name for name in SCRATCH_ENV_VARS if not self._scratch_env.get(name)]
+        if missing:
+            raise VerifierUnavailable(f"the run's scratch_env() does not set {', '.join(missing)}, so gh cannot run")
 
     def argv(self, subject: Subject, signer: TrustedSigner) -> list[str]:
         """The command, exactly as tap's evidence workflow builds it (no token in it)."""
