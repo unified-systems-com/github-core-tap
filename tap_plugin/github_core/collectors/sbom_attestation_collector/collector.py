@@ -176,7 +176,6 @@ class SbomAttestationCollector(CollectorBase):
             return
         verifier = type(self).verifier
         lister = type(self).lister
-        owned_verifier: GhCliVerifier | None = None
         if verifier is None or lister is None:
             try:
                 secret = resolve_github_secret(configured_secret_ref(ctx.config.secret_ref))
@@ -189,10 +188,12 @@ class SbomAttestationCollector(CollectorBase):
             client = GithubClient(token=token, api_base_url=api_base_url(data))
             if verifier is None:
                 try:
+                    # Both verifiers keep what they write in the run's own scratch (`ctx.scratch_env()`): gh's home,
+                    # or sigstore_core's TUF cache. Core removes it when the run ends, so there is nothing to close.
                     if config.verifier == "gh":
-                        owned_verifier = verifier = GhCliVerifier(token=token)
+                        verifier = GhCliVerifier(token=token, run_context=ctx)
                     else:
-                        verifier = SigstoreCoreVerifier(GithubAttestationFetcher(client))
+                        verifier = SigstoreCoreVerifier(GithubAttestationFetcher(client), run_context=ctx)
                 except SbomAttestationError as exc:
                     self._abort(_SITE_ABORT_VERIFY, "VERIFIER_UNAVAILABLE", str(exc))
                     return
@@ -203,9 +204,6 @@ class SbomAttestationCollector(CollectorBase):
         except SbomAttestationError as exc:
             self._abort(_SITE_ABORT_VERIFY, "ATTESTATION_REFUSED", f"Nothing was submitted: {exc}")
             return
-        finally:
-            if owned_verifier is not None:
-                owned_verifier.close()
         self._report(result)
 
         if result.grift is None:

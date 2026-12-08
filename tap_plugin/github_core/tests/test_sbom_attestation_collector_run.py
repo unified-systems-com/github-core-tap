@@ -138,22 +138,20 @@ class _Built:
     """Stands in for the pieces `run` builds from the credential, recording what each was given."""
 
     verifiers: list = []
+    run_contexts: list = []
     clients: list = []
     auths: list = []
     refs: list = []
 
     class Verifier(RecordedVerifier):
-        def __init__(self, *, token):
+        def __init__(self, *, token, run_context):
             super().__init__({DIGEST: recorded_results()})
             _Built.verifiers.append(token)
-            self.closed = False
-
-        def close(self):
-            self.closed = True
+            _Built.run_contexts.append(run_context)
 
 
 def _patch_credential(monkeypatch, token="stand-in-value-one"):
-    _Built.verifiers, _Built.clients, _Built.auths, _Built.refs = [], [], [], []
+    _Built.verifiers, _Built.run_contexts, _Built.clients, _Built.auths, _Built.refs = [], [], [], [], []
     secret = SimpleNamespace(kind="github", data={"x": 1})
     monkeypatch.setattr(module, "resolve_github_secret", lambda ref: _Built.refs.append(f"{ref.scope}:{ref.key}") or secret)
     monkeypatch.setattr(module, "api_base_url", lambda data: "https://api.github.com")
@@ -171,6 +169,8 @@ def test_without_injected_seams_the_collector_builds_them_from_the_collector_cre
     assert _Built.refs == ["github_core:attestations"]
     assert [kw["owner"] for kw in _Built.auths] == ["unified-systems-com"]
     assert _Built.verifiers == ["stand-in-value-one"]
+    # gh's home is the run's scratch: the verifier is handed this run's context, never a directory of its own.
+    assert _Built.run_contexts == [collector.ctx]
     assert _Built.clients and _Built.clients[0]["token"] == "stand-in-value-one"
     assert len(collector.submitted) == 1
     blob = json.dumps(_all_diagnostics(collector))
@@ -193,7 +193,7 @@ def test_a_credential_failure_aborts_without_echoing_secret_material(config_file
 def test_a_missing_gh_aborts_with_verifier_unavailable_as_the_reason(config_file, monkeypatch):
     _patch_credential(monkeypatch)
 
-    def no_gh(*, token):
+    def no_gh(*, token, run_context):
         raise VerifierUnavailable("the gh CLI is not on PATH, so no attestation can be verified")
 
     monkeypatch.setattr(module, "GhCliVerifier", no_gh)
@@ -203,21 +203,25 @@ def test_a_missing_gh_aborts_with_verifier_unavailable_as_the_reason(config_file
     assert _codes(collector, "error") == ["VERIFIER_UNAVAILABLE"]
 
 
-def test_the_verifier_the_collector_built_is_closed_even_when_the_run_is_refused(config_file, monkeypatch):
+def test_a_run_with_no_scratch_aborts_with_verifier_unavailable_and_makes_no_temporary_directory(
+    config_file, monkeypatch, tmp_path
+):
+    """The real gh verifier on a context with no run behind it: no scratch, so no gh, and no fallback to the system
+    temporary directory (tap's req-tap-plugin-datadir-scratch)."""
+    import tempfile
+
+    from tap_plugin.github_core.collectors.sbom_attestation_collector.verifier import GhCliVerifier
+
     _patch_credential(monkeypatch)
-    built: list[Any] = []
-
-    class Refusing(_Built.Verifier):
-        def __init__(self, *, token):
-            super().__init__(token=token)
-            self.results = {}
-            built.append(self)
-
-    monkeypatch.setattr(module, "GhCliVerifier", Refusing)
+    monkeypatch.setattr(module, "GhCliVerifier", lambda **kw: GhCliVerifier(executable="/bin/true", **kw))
+    system_tmp = tmp_path / "system-tmp"
+    system_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
     collector = _build(config_file)
-    with pytest.raises(SbomAttestationError):
+    with pytest.raises(SbomAttestationError, match="no scratch"):
         collector.run(collector.ctx)
-    assert built[0].closed
+    assert _codes(collector, "error") == ["VERIFIER_UNAVAILABLE"] and collector.submitted == []
+    assert list(system_tmp.iterdir()) == []
 
 
 def _patch_sigstore_core_path(monkeypatch):
@@ -230,11 +234,12 @@ def _patch_sigstore_core_path(monkeypatch):
             built["fetcher_client"] = client
 
     class Verifier(RecordedVerifier):
-        def __init__(self, fetcher):
+        def __init__(self, fetcher, *, run_context):
             super().__init__({DIGEST: recorded_results()})
             built["verifier_fetcher"] = fetcher
+            built["verifier_run_context"] = run_context
 
-    def no_gh(*, token):
+    def no_gh(**kw):
         raise AssertionError("the default path must not build the gh verifier")
 
     monkeypatch.setattr(module, "GithubAttestationFetcher", Fetcher)
@@ -249,6 +254,8 @@ def test_the_default_verifier_is_sigstore_core_built_from_the_collector_credenti
     collector.run(collector.ctx)
     assert len(collector.submitted) == 1
     assert built["verifier_fetcher"] is not None and built["fetcher_client"] is not None
+    # sigstore-core 0.7.0 takes the calling run's context and keeps its TUF cache in that run's scratch.
+    assert built["verifier_run_context"] is collector.ctx
     assert _Built.clients[0]["token"] == "stand-in-value-one"  # the one client the fetcher and the lister share
     assert "stand-in-value-one" not in json.dumps(_all_diagnostics(collector))
 
@@ -256,7 +263,7 @@ def test_the_default_verifier_is_sigstore_core_built_from_the_collector_credenti
 def test_sigstore_core_not_installed_aborts_with_verifier_unavailable_as_the_reason(config_file_default_verifier, monkeypatch):
     _patch_sigstore_core_path(monkeypatch)
 
-    def missing(fetcher):
+    def missing(fetcher, **kw):
         raise VerifierUnavailable("sigstore_core with DSSE verification is not installed")
 
     monkeypatch.setattr(module, "SigstoreCoreVerifier", missing)

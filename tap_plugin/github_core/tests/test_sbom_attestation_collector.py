@@ -15,6 +15,7 @@ import json
 import os
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,7 @@ from .sbom_attestation_support import (
     recorded_results,
     sbom_settings,
 )
+from .run_context_support import ScratchRun, report_context, scratch_run
 
 SIGNERS = cfg.load_trusted_signers(TRUST_LIST)
 PUBLISH, EVIDENCE = SIGNERS
@@ -389,17 +391,22 @@ class TestPipelineLifecycle:
             run_pipeline(_config(), SIGNERS, RecordedVerifier({DIGEST: [make_item(bad, EVIDENCE)]}))
 
 
+def _gh_script(tmp_path: Path, body: str) -> str:
+    """A stand-in `gh` at `tmp_path/gh` that runs `body` under /bin/sh."""
+    path = tmp_path / "gh"
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return str(path)
+
+
 class TestGhCliVerifier:
     """req-github-core-sbom-attestations-10: the command is tap's own, the token travels in the environment only."""
 
     def _script(self, tmp_path: Path, body: str) -> str:
-        path = tmp_path / "gh"
-        path.write_text(f"#!/bin/sh\n{body}\n")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
-        return str(path)
+        return _gh_script(tmp_path, body)
 
     def test_the_argv_is_the_one_tap_runs_for_each_signer(self, tmp_path):
-        v = GhCliVerifier(token="tk-9f3", executable="/usr/bin/gh")
+        v = GhCliVerifier(token="tk-9f3", run_context=scratch_run(tmp_path), executable="/usr/bin/gh")
         assert v.argv(SUBJECT, EVIDENCE) == [
             "/usr/bin/gh", "attestation", "verify", f"oci://{IMAGE}@{DIGEST}", "--owner", "unified-systems-com",
             "--predicate-type", "https://cyclonedx.org/bom", "--cert-identity", EVIDENCE.identity,
@@ -408,43 +415,95 @@ class TestGhCliVerifier:
         ]  # fmt: skip
         assert "--signer-digest" not in v.argv(SUBJECT, PUBLISH)
         assert "tk-9f3" not in " ".join(v.argv(SUBJECT, EVIDENCE))
-        v.close()
 
     def test_json_on_stdout_is_returned_and_the_token_is_in_the_child_environment_only(self, tmp_path):
         script = self._script(tmp_path, 'test "$GH_TOKEN" = stand-in-value-two || exit 9\nprintf "[{\\"ok\\": true}]"')
-        v = GhCliVerifier(token="stand-in-value-two", executable=script)
+        v = GhCliVerifier(token="stand-in-value-two", run_context=scratch_run(tmp_path), executable=script)
         assert v.verify(SUBJECT, EVIDENCE).items == [{"ok": True}]
-        v.close()
 
     def test_a_failure_is_an_empty_result_with_a_scrubbed_note(self, tmp_path):
         script = self._script(tmp_path, 'echo "verification failed for $GH_TOKEN" >&2\nexit 1')
-        v = GhCliVerifier(token="stand-in-value-three", executable=script)
+        v = GhCliVerifier(token="stand-in-value-three", run_context=scratch_run(tmp_path), executable=script)
         result = v.verify(SUBJECT, EVIDENCE)
         assert result.items == [] and "stand-in-value-three" not in result.note and "***" in result.note and result.note.startswith("exit 1")
-        v.close()
 
     @pytest.mark.parametrize("stdout", ["not json", '{"a": 1}'])
     def test_output_that_is_not_a_list_of_results_is_unavailable_not_empty(self, tmp_path, stdout):
         script = self._script(tmp_path, f"printf '{stdout}'")
-        v = GhCliVerifier(token="t", executable=script)
+        v = GhCliVerifier(token="t", run_context=scratch_run(tmp_path), executable=script)
         with pytest.raises(VerifierUnavailable):
             v.verify(SUBJECT, EVIDENCE)
-        v.close()
 
-    def test_no_gh_and_no_token_are_unavailable(self, monkeypatch):
+    def test_no_gh_and_no_token_are_unavailable(self, tmp_path, monkeypatch):
+        run = scratch_run(tmp_path)
         monkeypatch.setenv("PATH", "/nonexistent")
         with pytest.raises(VerifierUnavailable, match="not on PATH"):
-            GhCliVerifier(token="t")
+            GhCliVerifier(token="t", run_context=run)
         with pytest.raises(VerifierUnavailable, match="no GitHub token"):
-            GhCliVerifier(token="", executable=sys.executable)
+            GhCliVerifier(token="", run_context=run, executable=sys.executable)
 
     def test_the_child_does_not_inherit_the_parents_environment(self, tmp_path, monkeypatch):
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "leak-me")
         script = self._script(tmp_path, 'test -z "$AWS_SECRET_ACCESS_KEY" || exit 7\nprintf "[]"')
-        v = GhCliVerifier(token="t", executable=script)
+        v = GhCliVerifier(token="t", run_context=scratch_run(tmp_path), executable=script)
         assert v.verify(SUBJECT, EVIDENCE) == ([], "")
-        v.close()
         assert os.environ["AWS_SECRET_ACCESS_KEY"] == "leak-me"
+
+
+class TestGhCliVerifierScratch:
+    """req-github-core-sbom-attestations-17: gh's home and caches are the run's scratch (`ctx.scratch_env()`)."""
+
+    def _script(self, tmp_path: Path, body: str) -> str:
+        return _gh_script(tmp_path, body)
+
+    def test_home_tmpdir_and_the_xdg_homes_are_the_runs_scratch(self, tmp_path):
+        run = scratch_run(tmp_path)
+        script = self._script(
+            tmp_path,
+            'printf \'[{"HOME": "%s", "TMPDIR": "%s", "XDG_CACHE_HOME": "%s", "XDG_DATA_HOME": "%s", "XDG_STATE_HOME": "%s"}]\' '
+            '"$HOME" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"',
+        )
+        v = GhCliVerifier(token="t", run_context=run, executable=script)
+        (seen,) = v.verify(SUBJECT, EVIDENCE).items
+        assert seen == run.scratch_env()
+        for path in seen.values():
+            assert Path(path).is_dir() and Path(path).resolve().is_relative_to(run.run_dir.resolve())
+        assert run.scratch_env_calls == 2  # once when the verifier was built, once by this test
+
+    def test_no_temporary_directory_is_made_outside_the_runs_scratch(self, tmp_path, monkeypatch):
+        """Building the verifier and running gh create nothing in the system temporary directory, and leave
+        nothing for the plugin to clean: the scratch is core's, removed when the run ends."""
+        system_tmp = tmp_path / "system-tmp"
+        system_tmp.mkdir()
+        monkeypatch.setenv("TMPDIR", str(system_tmp))
+        monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
+        run = scratch_run(tmp_path)
+        script = self._script(
+            tmp_path, 'mkdir -p "$HOME/.config/gh" && touch "$HOME/.config/gh/hosts.yml" "$TMPDIR/gh-work"\nprintf "[]"'
+        )
+        v = GhCliVerifier(token="t", run_context=run, executable=script)
+        assert v.verify(SUBJECT, EVIDENCE) == ([], "")
+        assert v.verify(SUBJECT, PUBLISH) == ([], "")
+        assert list(system_tmp.iterdir()) == []
+        assert (run.run_dir / "home" / ".config" / "gh" / "hosts.yml").is_file()
+        assert (run.run_dir / "tmp" / "gh-work").is_file()
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["gh", "run", "system-tmp"]
+        assert not hasattr(v, "close")
+
+    def test_a_context_with_no_run_behind_it_is_unavailable_and_never_falls_back(self, tmp_path, monkeypatch):
+        system_tmp = tmp_path / "system-tmp"
+        system_tmp.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
+        with pytest.raises(VerifierUnavailable, match="no scratch"):
+            GhCliVerifier(token="t", run_context=report_context(), executable=sys.executable)
+        assert list(system_tmp.iterdir()) == []
+
+    def test_the_scratch_is_asked_of_the_run_once(self, tmp_path):
+        run = scratch_run(tmp_path)
+        v = GhCliVerifier(token="t", run_context=run, executable=self._script(tmp_path, 'printf "[]"'))
+        v.verify(SUBJECT, EVIDENCE)
+        v.verify(SUBJECT, PUBLISH)
+        assert isinstance(run, ScratchRun) and run.scratch_env_calls == 1
 
 
 def test_the_base64_helper_round_trips_what_check_item_reads():
