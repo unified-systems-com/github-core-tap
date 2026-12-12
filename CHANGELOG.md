@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.6](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.5...v0.15.6) (2026-12-12)
+
+
+### Bug Fixes
+
+* accept computing_core 0.14 (floor 0.14.2) and boot CI on v0.14.2 ([c8c39ab](https://github.com/unified-systems-com/github-core-tap/commit/c8c39ab82ab3b61b42fae2a18fe8481d6524b52d))
+* accept computing_core 0.14 (floor 0.14.2) and boot CI on v0.14.2 ([4b2b377](https://github.com/unified-systems-com/github-core-tap/commit/4b2b377dfa7f2a7c23f21d4c1823de81f754ebd9))
+
 ## [0.15.5](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.4...v0.15.5) (2026-12-08)
 
 
