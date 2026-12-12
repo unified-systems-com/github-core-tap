@@ -121,4 +121,4 @@ run_configuration = "grift/run-configuration.grift.json"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "07e7ea0cbfe1c5fcbf097e3c79b3ed7a769691237e4ec40b35b306b17ead8567"
+sha256 = "4a56dd9e40bfb82bc3e54579acfa2481233f095be1064a6d5d1cdf92b8b5ace7"
