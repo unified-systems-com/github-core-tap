@@ -35,8 +35,10 @@ dependencies = [
     # sbom_vulnerabilities.py calls computing_core's parse_cyclonedx_vulnerabilities result types and names
     # packages / libraries by natural key — a code + type dependency, downward-only. 0.11.0 is the first
     # release keying host on the tap.computing.host_type identity dimension (unified-systems-com/tap#1355).
-    # <0.14: 0.13.0 keys program by its runner (runs_on required); github_core writes no program.
-    "computing-core-tap>=0.13.1,<0.14",
+    # 0.13.0 keys program by its runner (runs_on required); github_core writes no program.
+    # 0.14 removes computing_core's AWS names (Q25); github_core imports only sbom, so it accepts 0.14.x.
+    # Floor 0.14.2: the release the fleet is on (atc2, 2026-12-11).
+    "computing-core-tap>=0.14.2,<0.15",
     # collectors/sbom_attestation_collector/verifier.py verifies SBOM attestation bundles in process with
     # sigstore_core.verify.verify_dsse_bundle and reads the signed predicate with sigstore_core.statement —
     # a code dependency, downward-only. sigstore_core owns the `sigstore` library; this plugin never imports it.
