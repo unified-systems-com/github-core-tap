@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.7](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.6...v0.15.7) (2026-12-16)
+
+
+### Bug Fixes
+
+* accept computing_core 0.16 and compliance_core 0.9.7, on tap v0.8.0 ([e15952c](https://github.com/unified-systems-com/github-core-tap/commit/e15952cfc3082d9da279fa827ce1120e55b74a00))
+* accept computing_core 0.16 and compliance_core 0.9.7, on tap v0.8.0 ([910f125](https://github.com/unified-systems-com/github-core-tap/commit/910f125ea1450d148bbd08469231a6cf071cf1d9))
+* key an SBOM finding by the package's distribution too ([1a65350](https://github.com/unified-systems-com/github-core-tap/commit/1a653501f29ee879bfd52797200d935c62cd3c11))
+
 ## [0.15.6](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.5...v0.15.6) (2026-12-12)
 
 
