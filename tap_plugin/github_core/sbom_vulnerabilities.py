@@ -15,12 +15,12 @@ The document's ``metadata`` is left empty: its GRIFT format "1" header is core's
 reads the spine and type versions off the grid, so the submitting collector stamps it
 (``batch.with_header``, called from ``SbomAttestationCollector.submit_grift``).
 
-**Identity.** A finding is ``("github_core", "<image>#sbom#<vuln_id>#<ecosystem>/<name>@<version>")``; the
-``#sbom#`` segment keeps it apart from the repository-scoped keys of Dependabot and code-scanning findings
-(``identity.sbom_finding_source_key``). A vulnerability is its ``vuln_id`` alone, so it is the same node the
-alert-sourced findings point at. The component is named by a GRIFT ``from_key`` endpoint on its natural
-key, never by an id: the importer finds the live row or, in permissive mode, skips that one edge and says
-so. Nothing here creates a package.
+**Identity.** A finding is ``("github_core", "<image>#sbom#<vuln_id>#<ecosystem>[/<distro>]/<name>@<version>")``
+(the distro only for a distribution package); the ``#sbom#`` segment keeps it apart from the repository-scoped
+keys of Dependabot and code-scanning findings (``identity.sbom_finding_source_key``). A vulnerability is its
+``vuln_id`` alone, so it is the same node the alert-sourced findings point at. The component is named by a GRIFT
+``from_key`` endpoint on its natural key, never by an id: the importer finds the live row or, in permissive
+mode, skips that one edge and says so. Nothing here creates a package.
 
 **Lifecycle.** A finding present in a ``current`` document is ``open`` (``resolved`` when the document's own
 VEX ``analysis`` says the component is not exposed). A finding present in a ``superseded`` document and in no
@@ -38,6 +38,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from tap_plugin.computing_core.package_identity import NO_DISTRO
 from tap_plugin.computing_core.sbom import (
     ComponentKey,
     VulnerabilityBatch,
@@ -103,17 +104,20 @@ def _locator(signer: str) -> str:
 
 
 def _component_text(component: ComponentKey) -> str:
-    """The component part of a finding key: ``ecosystem/name@version`` (``os_id@version_id`` for a system).
+    """The component part of a finding key, in purl order: ``ecosystem/distro/name@version`` for a distribution
+    package, ``ecosystem/name@version`` for a language package or a library, ``os_id@version_id`` for a system.
 
-    Composed here from the natural key, not read from ``ComponentKey.label``. From computing_core 0.15 a package's
-    key is ``(ecosystem, distro, name, version)``, and ``label`` still reads the first three positions, so it says
-    ``apk/wolfi@openssl``: the version is lost and two versions of one package would share one finding. The
-    finding key keeps the form the spec names (req-github-core-sbom-vulnerabilities-3), so a finding written
-    before the distro rekey keeps its identity.
+    One finding per (image, vulnerability, component node), and from computing_core 0.15 a package's node is
+    keyed ``(ecosystem, distro, name, version)``, so the distribution is part of the finding's identity: the same
+    name and version built by two distributions are two nodes and two findings. A language package's distro is
+    ``none`` and is left out. Composed here from the natural key, not read from ``ComponentKey.label``, which
+    from 0.15 reads a package's key by position and says ``apk/wolfi@openssl`` (computing-core-tap#158).
     """
     key = component.key
     if {"ecosystem", "name", "version"} <= key.keys():
-        return f"{key['ecosystem']}/{key['name']}@{key['version']}"
+        distro = key.get("distro") or NO_DISTRO
+        prefix = key["ecosystem"] if distro == NO_DISTRO else f"{key['ecosystem']}/{distro}"
+        return f"{prefix}/{key['name']}@{key['version']}"
     return component.label
 
 
