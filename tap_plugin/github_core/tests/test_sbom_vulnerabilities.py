@@ -278,6 +278,20 @@ class TestTheRealDocument:
         assert findings[sample]["name"] == "CVE-2025-15367 python-3.14 3.14.8_git20261001-r0"
 
     @pytest.mark.spec("req-github-core-sbom-vulnerabilities-3")
+    def test_two_versions_of_one_package_are_two_findings_keyed_by_version(self):
+        """The key is ``ecosystem/name@version`` even though computing_core 0.15 put distro into a package's key."""
+        document = _synthetic([("CVE-2026-0001", "a")])
+        purl = "pkg:apk/wolfi/a@2"
+        document["components"].append({"bom-ref": purl, "type": "library", "name": "a", "version": "2", "purl": purl})
+        affected = {"ref": purl, "versions": [{"version": "2", "status": "affected"}]}
+        document["vulnerabilities"][0]["affects"].append(affected)
+        out = sbom_vulnerability_grift([_batch(document)])
+        keys = sorted(k.split("#sbom#")[1] for k in _findings(out))
+        assert keys == ["CVE-2026-0001#apk/a@1", "CVE-2026-0001#apk/a@2"]
+        carried = sorted(e["edge"]["from_key"]["key"]["version"] for e in _edges(out, CARRIES))
+        assert carried == ["1", "2"]
+
+    @pytest.mark.spec("req-github-core-sbom-vulnerabilities-3")
     def test_an_sbom_key_can_never_equal_an_alert_key(self, result):
         alert_keys = {
             identity.dependabot_finding_source_key("unified-systems-com/tap", 7),
@@ -307,7 +321,11 @@ class TestTheRealDocument:
             end = edge["edge"]["from_key"]
             assert set(end) == {"entity_type", "key"}
             assert end["entity_type"] in ("computing_core__package", "computing_core__library")
-            assert set(end["key"]) == {"ecosystem", "name", "version"}
+            # computing_core 0.15 keys a package by its distribution as well; a library has none
+            if end["entity_type"] == "computing_core__package":
+                assert set(end["key"]) == {"ecosystem", "distro", "name", "version"}
+            else:
+                assert set(end["key"]) == {"ecosystem", "name", "version"}
         libraries = [e for e in _edges(result, CARRIES) if e["edge"]["from_key"]["entity_type"].endswith("library")]
         assert len(libraries) == 13
 
