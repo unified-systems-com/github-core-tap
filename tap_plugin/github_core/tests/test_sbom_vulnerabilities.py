@@ -273,9 +273,33 @@ class TestTheRealDocument:
             assert key.startswith(f"{IMAGE}#sbom#")
             assert fields["status"] == "open"
             assert fields["name"]
-        sample = "ghcr.io/unified-systems-com/tap-web#sbom#CVE-2025-15367#apk/python-3.14@3.14.8_git20261001-r0"
+        sample = "ghcr.io/unified-systems-com/tap-web#sbom#CVE-2025-15367#apk/wolfi/python-3.14@3.14.8_git20261001-r0"
         assert sample in findings
         assert findings[sample]["name"] == "CVE-2025-15367 python-3.14 3.14.8_git20261001-r0"
+
+    @pytest.mark.spec("req-github-core-sbom-vulnerabilities-3")
+    def test_a_package_is_one_finding_per_version_and_per_distribution(self):
+        """computing_core 0.15 keys a package by (ecosystem, distro, name, version); the finding key follows it."""
+        document = _synthetic([("CVE-2026-0001", "a")])
+        for purl, version in (("pkg:apk/wolfi/a@2", "2"), ("pkg:apk/alpine/a@1", "1"), ("pkg:npm/a@1", "1")):
+            document["components"].append(
+                {"bom-ref": purl, "type": "library", "name": "a", "version": version, "purl": purl}
+            )
+            affected = {"ref": purl, "versions": [{"version": version, "status": "affected"}]}
+            document["vulnerabilities"][0]["affects"].append(affected)
+        out = sbom_vulnerability_grift([_batch(document)])
+        keys = sorted(k.split("#sbom#")[1] for k in _findings(out))
+        assert keys == [
+            "CVE-2026-0001#apk/alpine/a@1",
+            "CVE-2026-0001#apk/wolfi/a@1",
+            "CVE-2026-0001#apk/wolfi/a@2",
+            "CVE-2026-0001#npm/a@1",
+        ]
+        carried = sorted(
+            (e["edge"]["from_key"]["key"].get("distro"), e["edge"]["from_key"]["key"]["version"])
+            for e in _edges(out, CARRIES)
+        )
+        assert carried == [("alpine", "1"), ("none", "1"), ("wolfi", "1"), ("wolfi", "2")]
 
     @pytest.mark.spec("req-github-core-sbom-vulnerabilities-3")
     def test_an_sbom_key_can_never_equal_an_alert_key(self, result):
@@ -307,7 +331,11 @@ class TestTheRealDocument:
             end = edge["edge"]["from_key"]
             assert set(end) == {"entity_type", "key"}
             assert end["entity_type"] in ("computing_core__package", "computing_core__library")
-            assert set(end["key"]) == {"ecosystem", "name", "version"}
+            # computing_core 0.15 keys a package by its distribution as well; a library has none
+            if end["entity_type"] == "computing_core__package":
+                assert set(end["key"]) == {"ecosystem", "distro", "name", "version"}
+            else:
+                assert set(end["key"]) == {"ecosystem", "name", "version"}
         libraries = [e for e in _edges(result, CARRIES) if e["edge"]["from_key"]["entity_type"].endswith("library")]
         assert len(libraries) == 13
 
@@ -341,7 +369,7 @@ class TestTheLifecycle:
         newer = _batch(_synthetic([("CVE-2026-0001", "a")], revision=3, produced="2026-10-17T00:00:00Z"))
         out = sbom_vulnerability_grift([newer], [older])
         statuses = {k.split("#sbom#")[1]: f["status"] for k, f in _findings(out).items()}
-        assert statuses == {"CVE-2026-0001#apk/a@1": "open", "CVE-2026-0002#apk/b@1": "resolved"}
+        assert statuses == {"CVE-2026-0001#apk/wolfi/a@1": "open", "CVE-2026-0002#apk/wolfi/b@1": "resolved"}
         assert (out.findings_open, out.findings_resolved) == (1, 1)
         resolved = next(f for f in _findings(out).values() if f["status"] == "resolved")
         assert "CVE-2026-0002 in b" in resolved["description"]  # the fields it had, not a stub
@@ -359,7 +387,7 @@ class TestTheLifecycle:
         newer = _batch(_synthetic([("CVE-2026-0001", "a")], revision=3))
         out = sbom_vulnerability_grift([older], [newer])
         statuses = {k.split("#sbom#")[1]: f["status"] for k, f in _findings(out).items()}
-        assert statuses == {"CVE-2026-0001#apk/a@1": "open", "CVE-2026-0002#apk/b@1": "resolved"}
+        assert statuses == {"CVE-2026-0001#apk/wolfi/a@1": "open", "CVE-2026-0002#apk/wolfi/b@1": "resolved"}
 
     @pytest.mark.spec("req-github-core-sbom-vulnerabilities-7")
     def test_a_finding_still_stated_is_not_resolved_by_an_older_document(self):
@@ -488,7 +516,7 @@ class TestThroughTheImporter:
         assert (_live_edges(CONCERNS), _live_edges(CARRIES), _live_edges(DETECTS)) == (94, 94, 94)
         finding = get_model_class(FINDING).objects.get(
             source="github_core",
-            source_key="ghcr.io/unified-systems-com/tap-web#sbom#CVE-2025-15367#apk/python-3.14@3.14.8_git20261001-r0",
+            source_key=f"{IMAGE}#sbom#CVE-2025-15367#apk/wolfi/python-3.14@3.14.8_git20261001-r0",
         )
         assert finding.status == "open"
         vulnerability = get_model_class(VULNERABILITY).objects.get(vuln_id="CVE-2025-15367")
@@ -550,7 +578,7 @@ class TestThroughTheImporter:
         findings = get_model_class(FINDING).objects
         assert findings.count() == 2
         assert findings.filter(status="open").count() == 1
-        assert findings.get(status="resolved").source_key.endswith("#CVE-2026-0002#apk/b@1")
+        assert findings.get(status="resolved").source_key.endswith("#CVE-2026-0002#apk/wolfi/b@1")
 
     @pytest.mark.spec("req-github-core-sbom-vulnerabilities-4")
     def test_a_component_not_on_the_grid_fails_strict_and_skips_one_edge_when_permissive(self, result):

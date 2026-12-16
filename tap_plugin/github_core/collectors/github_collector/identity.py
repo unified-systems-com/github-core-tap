@@ -296,8 +296,8 @@ def sbom_finding_source_key(image: str, vuln_id: str, component: str) -> str:
 
     One finding per (image, vulnerability, component node). The image is the NAME (``metadata.component.name``
     of the attested document), not its digest and not the document: the digest changes with every build and the
-    component node (``ecosystem/name@version``) does not carry an architecture, so the same weakness in the same
-    component of the same image is one fact however many documents say it. Same contract as
+    component node (``ecosystem[/distro]/name@version``) does not carry an architecture, so the same weakness in
+    the same component of the same image is one fact however many documents say it. Same contract as
     :func:`code_scanning_finding_source_key`: the collector-side writer puts this string in `source_key` and
     :func:`sbom_finding_id` names the ref with it.
     """

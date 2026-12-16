@@ -15,12 +15,12 @@ The document's ``metadata`` is left empty: its GRIFT format "1" header is core's
 reads the spine and type versions off the grid, so the submitting collector stamps it
 (``batch.with_header``, called from ``SbomAttestationCollector.submit_grift``).
 
-**Identity.** A finding is ``("github_core", "<image>#sbom#<vuln_id>#<ecosystem>/<name>@<version>")``; the
-``#sbom#`` segment keeps it apart from the repository-scoped keys of Dependabot and code-scanning findings
-(``identity.sbom_finding_source_key``). A vulnerability is its ``vuln_id`` alone, so it is the same node the
-alert-sourced findings point at. The component is named by a GRIFT ``from_key`` endpoint on its natural
-key, never by an id: the importer finds the live row or, in permissive mode, skips that one edge and says
-so. Nothing here creates a package.
+**Identity.** A finding is ``("github_core", "<image>#sbom#<vuln_id>#<ecosystem>[/<distro>]/<name>@<version>")``
+(the distro only for a distribution package); the ``#sbom#`` segment keeps it apart from the repository-scoped
+keys of Dependabot and code-scanning findings (``identity.sbom_finding_source_key``). A vulnerability is its
+``vuln_id`` alone, so it is the same node the alert-sourced findings point at. The component is named by a GRIFT
+``from_key`` endpoint on its natural key, never by an id: the importer finds the live row or, in permissive
+mode, skips that one edge and says so. Nothing here creates a package.
 
 **Lifecycle.** A finding present in a ``current`` document is ``open`` (``resolved`` when the document's own
 VEX ``analysis`` says the component is not exposed). A finding present in a ``superseded`` document and in no
@@ -38,6 +38,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from tap_plugin.computing_core.package_identity import NO_DISTRO
 from tap_plugin.computing_core.sbom import (
     ComponentKey,
     VulnerabilityBatch,
@@ -102,6 +103,24 @@ def _locator(signer: str) -> str:
     return text.split("@", 1)[0] or "unknown-signer"
 
 
+def _component_text(component: ComponentKey) -> str:
+    """The component part of a finding key, in purl order: ``ecosystem/distro/name@version`` for a distribution
+    package, ``ecosystem/name@version`` for a language package or a library, ``os_id@version_id`` for a system.
+
+    One finding per (image, vulnerability, component node), and from computing_core 0.15 a package's node is
+    keyed ``(ecosystem, distro, name, version)``, so the distribution is part of the finding's identity: the same
+    name and version built by two distributions are two nodes and two findings. A language package's distro is
+    ``none`` and is left out. Composed here from the natural key, not read from ``ComponentKey.label``, which
+    from 0.15 reads a package's key by position and says ``apk/wolfi@openssl`` (computing-core-tap#158).
+    """
+    key = component.key
+    if {"ecosystem", "name", "version"} <= key.keys():
+        distro = key.get("distro") or NO_DISTRO
+        prefix = key["ecosystem"] if distro == NO_DISTRO else f"{key['ecosystem']}/{distro}"
+        return f"{prefix}/{key['name']}@{key['version']}"
+    return component.label
+
+
 def _rank(batch: VulnerabilityBatch) -> tuple[str, str]:
     return (batch.document.produced_at or "", batch.document.content_digest)
 
@@ -138,10 +157,11 @@ def _findings(batches: Sequence[VulnerabilityBatch]) -> dict[str, _Finding]:
     for batch in sorted(batches, key=_rank):
         image = _image(batch)
         for match in batch.matches:
-            key = sbom_finding_source_key(image, match.vuln_id, match.component.label)
+            component = _component_text(match.component)
+            key = sbom_finding_source_key(image, match.vuln_id, component)
             if len(key) > _SOURCE_KEY_MAX:
                 raise ValueError(
-                    f"the finding key for {match.vuln_id} on {match.component.label} is over {_SOURCE_KEY_MAX} characters"
+                    f"the finding key for {match.vuln_id} on {component} is over {_SOURCE_KEY_MAX} characters"
                 )
             status = "open" if match.exposed else "resolved"
             found[key] = _Finding(key=key, image=image, match=match, status=status, doc_order=_rank(batch))
@@ -162,7 +182,7 @@ def _finding_fields(finding: _Finding, record: VulnerabilityRecord | None) -> di
         fix = "no fix is available"
     else:
         fix = "no fix is known"
-    where = f"{finding.image}: {component.label}; {fix}"
+    where = f"{finding.image}: {_component_text(component)}; {fix}"
     return {
         "source": COMPLIANCE_FINDING_SOURCE,
         "source_key": finding.key,
@@ -307,11 +327,11 @@ def sbom_vulnerability_grift(
     for batch in [*sorted(old_ones, key=_rank), *sorted(live, key=_rank)]:
         image = _image(batch)
         for match in batch.matches:
-            stated_by[sbom_finding_source_key(image, match.vuln_id, match.component.label)] = batch
+            stated_by[sbom_finding_source_key(image, match.vuln_id, _component_text(match.component))] = batch
 
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
-    components: dict[tuple[str, tuple[str, str, str]], ComponentKey] = {}
+    components: dict[tuple[str, tuple[str, ...]], ComponentKey] = {}
     scanners: dict[tuple[str, str], Ref] = {}
     named_vulns: set[str] = set()
 
@@ -319,7 +339,7 @@ def sbom_vulnerability_grift(
         finding = findings[key]
         match = finding.match
         named_vulns.add(match.vuln_id)
-        finding_ref = sbom_finding_id(finding.image, match.vuln_id, match.component.label)
+        finding_ref = sbom_finding_id(finding.image, match.vuln_id, _component_text(match.component))
         fields = _finding_fields(finding, records.get(match.vuln_id))
         nodes.append(_node(finding_ref, FINDING, fields["name"], _FINDING_DIMS, fields))
         vulnerability_ref = sbom_vulnerability_id(match.vuln_id)
@@ -340,7 +360,7 @@ def sbom_vulnerability_grift(
         edges.append(
             _edge(
                 CARRIES,
-                f"{component.entity_type}:{component.label}>{finding_ref}",
+                f"{component.entity_type}:{_component_text(component)}>{finding_ref}",
                 _FINDING_DIMS,
                 {"from_key": {"entity_type": component.entity_type, "key": component.key}, "to_ref": str(finding_ref)},
                 {},
