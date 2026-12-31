@@ -14,8 +14,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/identity-core-tap",
-          "rev": "v0.2.1",
-          "commit": "c9ff3babf2f1d5dcb5bc5aa0d477540580589ef8"
+          "rev": "v0.3.0",
+          "commit": "8f77a10c19c89c20b67cb742fa6606713b4a4cb2"
         }
       },
       {
@@ -24,8 +24,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/git-core-tap",
-          "rev": "v0.2.1",
-          "commit": "fffdfbaaaa0776b2d0471867471b3563d9f59eba"
+          "rev": "v0.3.0",
+          "commit": "d84650037a68e6d547689f0b8be2d182ca70c258"
         }
       },
       {
@@ -34,8 +34,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/compliance-core-tap",
-          "rev": "v0.9.7",
-          "commit": "c394909c4e50d0aac001ec5a9532df40693393a3"
+          "rev": "v0.10.0",
+          "commit": "813b70b7e689451ef3a92f52ee070884f4254a35"
         }
       },
       {
@@ -44,8 +44,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/computing-core-tap",
-          "rev": "v0.16.2",
-          "commit": "a9d9b41d05b62c07b66d703d40b883d534a004de"
+          "rev": "v0.17.0",
+          "commit": "eae3193ffca486a3058e923ab8c33b11340e4d30"
         }
       },
       {
@@ -54,8 +54,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/sigstore-core-tap",
-          "rev": "v0.7.0",
-          "commit": "44fdadd5d8e8348a8d3c85ab49c3497c05539f30"
+          "rev": "v0.8.0",
+          "commit": "151781cd14a5108b630e0e69cab004558abb412d"
         }
       },
       {
