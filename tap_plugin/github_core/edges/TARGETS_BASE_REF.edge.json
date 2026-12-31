@@ -22,5 +22,6 @@
         "description": "The base branch name as the pull request names it, without the `refs/heads/` prefix."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

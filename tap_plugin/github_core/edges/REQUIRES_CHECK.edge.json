@@ -37,5 +37,6 @@
         "description": "The rule is not enforced when the ref is created — a window a fresh branch passes through unchecked."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

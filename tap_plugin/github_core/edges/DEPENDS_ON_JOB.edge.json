@@ -22,5 +22,6 @@
         "description": "The dependent job's `if:` expression when it has one \u2014 a `needs:` edge that only fires under a condition is not the same reachability claim as an unconditional one."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

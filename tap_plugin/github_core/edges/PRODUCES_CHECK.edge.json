@@ -39,5 +39,6 @@
         "description": "`exact`: the declared display name equals the required context. `matrix_template`: the context is the declared name followed by a parenthesised matrix expansion (`test (3.12)` for a job named `test`), so the producer is inferred from the template, not observed as the context."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

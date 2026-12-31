@@ -22,6 +22,7 @@ from typing import Any, ClassVar
 
 from django.db import models
 
+from tap_cares.runs import RunMinted
 from tap_grid.event_time import NO_EVENT_TIME
 from tap_grid.models import BaseModel
 
@@ -284,15 +285,18 @@ _CONFIGURATION_SCHEMA: dict[str, Any] = {
 }
 
 
-class CollectionScope(BaseModel):
+class CollectionScope(RunMinted, BaseModel):
     """What one collection run's credential was allowed to weigh in on.
 
     Spec: specs/spec-github-core-v0.md (req-github-core-collection-scope)
     """
 
     ENTITY_TYPE: ClassVar[str] = "github_core__collection_scope"
-    # The `collection_job` entity id. One scope per run by construction: a re-run is a new job.
-    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("run_id",)
+    # The run that minted it. One scope per run by construction: a re-run is a new job. `tap_run_id`
+    # is core's field (the `RunMinted` mixin, req-tap-cares-run-id): core fills it with the submitting
+    # run's id and adds it to this type's schema and required lists, so nothing below declares it and
+    # the collector never sends it.
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("tap_run_id",)
     ENTITY_NAME: ClassVar[str] = "Collection Scope"
     ENTITY_DESCRIPTION: ClassVar[str] = (
         "One per collection run: which repositories, credentials, installation and plan this run "
@@ -313,7 +317,6 @@ class CollectionScope(BaseModel):
     }
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
-        "run_id": {"type": "string", "minLength": 1},
         "observed_at": {"type": ["string", "null"], "format": "date-time"},
         "credential_kinds": {
             "type": "array",
@@ -330,7 +333,6 @@ class CollectionScope(BaseModel):
     }
 
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, Any]] = {
-        "run_id": {"validation": "jsonschema", "schema": {"type": "string", "minLength": 1}},
         "credential_kinds": {
             "validation": "jsonschema",
             "schema": {"type": "array", "items": {"type": "string", "enum": ["app", "pat"]}},
@@ -343,11 +345,8 @@ class CollectionScope(BaseModel):
         "configuration": {"validation": "jsonschema", "schema": _CONFIGURATION_SCHEMA},
         "tags": {"validation": "jsonschema", "schema": {"type": "object"}},
     }
-    CREATE_REQUIRED: ClassVar[list[str]] = ["run_id"]
+    CREATE_REQUIRED: ClassVar[list[str]] = []
 
-    #: The `collection_job` entity id this statement is about. A string because the job is a core
-    #: (tap_cares) entity this plugin must not import a model for; the join is `SCOPES_RUN`.
-    run_id = models.CharField(max_length=36, blank=True, default="", db_index=True)
     #: When the scope was established — the start of the run, before anything was weighed in on.
     observed_at = models.DateTimeField(null=True, blank=True)
     credential_kinds = models.JSONField(default=list, blank=True)
@@ -369,7 +368,7 @@ class CollectionScope(BaseModel):
     def get_name(self) -> str:
         if self.observed_at is not None:
             return f"collection scope @ {self.observed_at:%Y-%m-%dT%H:%M:%SZ}"
-        return f"collection scope of run {self.run_id}" if self.run_id else "collection scope"
+        return f"collection scope of run {self.tap_run_id}" if self.tap_run_id else "collection scope"
 
     def __str__(self) -> str:
         return self.get_name()

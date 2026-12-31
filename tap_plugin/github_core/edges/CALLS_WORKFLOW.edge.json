@@ -159,5 +159,6 @@
       }
     ],
     "description": "The pin and the secrets posture, with their internal consistency enforced as on USES_ACTION: `is_pinned` is derived from `pin_kind` (`sha` or `local`), a `local` call is same-repository with no ref by construction, an `unobservable` resolution can only be `unresolved` with no `resolved_sha`, and an in-scope tag or branch must say what it resolved to."
-  }
+  },
+  "at_most_one_live_per_source": false
 }

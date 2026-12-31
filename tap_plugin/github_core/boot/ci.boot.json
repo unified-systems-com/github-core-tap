@@ -5,8 +5,9 @@
     "secret_key": "environment",
     "note": "Development and CI: TAP_GRID_ID and SECRET_KEY come from the environment, and no initializer runs (tap#1731)."
   },
-  "description": "github_core CI record (req-boot-bootstrap-ci-record, tap#365) — the stack this plugin's own tests run in, and the one claim per-plugin CI is allowed to make: that github_core is correct against the dependencies it DECLARES and nothing else. Install set is exactly the depends_on closure (identity_core v0.2.1, git_core v0.2.1, compliance_core v0.9.7, computing_core v0.16.2 and sigstore_core v0.7.0, each the release its depends_on floor names, on the TAP v0.8.0 fleet floor, tap#1760) plus github_core itself; the consumer flips the self entry to editable so the CHECKOUT under test runs, not the pinned revision. Population seeds github_core (seed-only, offline). DELIBERATELY EXCLUDED: every other plugin, all credentials, all required_secrets, and any population step that reaches the network — so a fork can run this lane and a nightly cannot flake on a third party (req-boot-bootstrap-ci-record-5). Reproduce CI exactly: spawn --from 'git+https://github.com/unified-systems-com/github-core-tap@<release tag>#ci' --dev-plugins github_core",
+  "description": "github_core CI record (req-boot-bootstrap-ci-record, tap#365) — the stack this plugin's own tests run in, and the one claim per-plugin CI is allowed to make: that github_core is correct against the dependencies it DECLARES and nothing else. Install set is exactly the depends_on closure (identity_core v0.3.0, git_core v0.3.0, compliance_core v0.10.0, computing_core v0.18.0 and sigstore_core v0.8.0, each the release its depends_on floor names, on TAP 0.10, tap#1760) plus github_core itself; the consumer flips the self entry to editable so the CHECKOUT under test runs, not the pinned revision. Population seeds github_core from its own bundle and reaches no network; install.offline is false, so the plugins above are installed from their git sources as before. DELIBERATELY EXCLUDED: every other plugin, all credentials, all required_secrets, and any population step that reaches the network — so a fork can run this lane and a nightly cannot flake on a third party (req-boot-bootstrap-ci-record-5). Reproduce CI exactly: spawn --from 'git+https://github.com/unified-systems-com/github-core-tap@<release tag>#ci' --dev-plugins github_core",
   "install": {
+    "offline": false,
     "plugins": [
       {
         "slug": "identity_core",
@@ -14,8 +15,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/identity-core-tap",
-          "rev": "v0.2.1",
-          "commit": "c9ff3babf2f1d5dcb5bc5aa0d477540580589ef8"
+          "rev": "v0.3.0",
+          "commit": "8f77a10c19c89c20b67cb742fa6606713b4a4cb2"
         }
       },
       {
@@ -24,8 +25,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/git-core-tap",
-          "rev": "v0.2.1",
-          "commit": "fffdfbaaaa0776b2d0471867471b3563d9f59eba"
+          "rev": "v0.3.0",
+          "commit": "d84650037a68e6d547689f0b8be2d182ca70c258"
         }
       },
       {
@@ -34,8 +35,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/compliance-core-tap",
-          "rev": "v0.9.7",
-          "commit": "c394909c4e50d0aac001ec5a9532df40693393a3"
+          "rev": "v0.10.0",
+          "commit": "813b70b7e689451ef3a92f52ee070884f4254a35"
         }
       },
       {
@@ -44,8 +45,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/computing-core-tap",
-          "rev": "v0.16.2",
-          "commit": "a9d9b41d05b62c07b66d703d40b883d534a004de"
+          "rev": "v0.18.0",
+          "commit": "66f81fe532b991ac6ebaa2c79b1322156a923574"
         }
       },
       {
@@ -54,8 +55,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/sigstore-core-tap",
-          "rev": "v0.7.0",
-          "commit": "44fdadd5d8e8348a8d3c85ab49c3497c05539f30"
+          "rev": "v0.8.0",
+          "commit": "151781cd14a5108b630e0e69cab004558abb412d"
         }
       },
       {

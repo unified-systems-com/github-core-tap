@@ -141,5 +141,6 @@
       }
     ],
     "description": "The pin, with its internal consistency enforced: `is_pinned` is DERIVED from `pin_kind` and the schema refuses a contradiction (an `unresolved` pin claiming `is_pinned: true` is exactly the false-reassurance shape this edge exists to prevent); an `unobservable` resolution can only carry `unresolved` and no `resolved_sha`; an in-scope tag or branch must say what it resolved to."
-  }
+  },
+  "at_most_one_live_per_source": false
 }

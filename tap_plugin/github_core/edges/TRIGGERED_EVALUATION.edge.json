@@ -25,5 +25,6 @@
         "description": "GitHub's numeric account id at the time of the push. Carried so a login rename is detectable \u2014 the same id under a new login is a rename, not a new actor."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

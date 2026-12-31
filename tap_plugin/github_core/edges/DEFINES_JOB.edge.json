@@ -26,5 +26,6 @@
         "description": "Position of the job in the file, so the declaration can be rendered in written order rather than alphabetically."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

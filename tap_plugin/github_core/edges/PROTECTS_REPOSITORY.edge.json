@@ -17,5 +17,6 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {}
-  }
+  },
+  "at_most_one_live_per_source": false
 }

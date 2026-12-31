@@ -36,5 +36,6 @@
         "description": "Which transport disclosed it (`rest_ruleset_detail`, `graphql_bypass_actors`), because the two do not agree for the same credential."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

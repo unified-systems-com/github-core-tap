@@ -22,5 +22,6 @@
         "description": "The tag as the release names it, without the `refs/tags/` prefix — carried so the edge reads without dereferencing the ref."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }
