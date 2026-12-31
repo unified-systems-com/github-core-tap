@@ -22,5 +22,6 @@
         "description": "The condition token or fnmatch pattern that selected the target (`~DEFAULT_BRANCH`, `refs/heads/release/*`). Preserved as written."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

@@ -6586,8 +6586,8 @@ class GithubCollector(CollectorBase):
             entity_type="github_core__collection_scope",
             name=f"collection scope @ {observed_at:%Y-%m-%dT%H:%M:%SZ}",
             dimensions={**_PLATFORM_DIMENSIONS, "github.observation": "execution"},
+            # No run field: the type is run-minted, and core stamps `tap_run_id` with this run's id.
             fields={
-                "run_id": str(self.config.collection_job_entity_id),
                 "observed_at": observed_at.isoformat().replace("+00:00", "Z"),
                 "credential_kinds": list(self._auth.held),
                 "installation_id": int(inst_id) if inst_id is not None else None,

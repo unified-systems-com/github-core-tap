@@ -26,5 +26,6 @@
         "description": "Ref tip after the push."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

@@ -12,5 +12,6 @@
     "git.host": "github.com",
     "github.surface": "security",
     "github.observation": "execution"
-  }
+  },
+  "at_most_one_live_per_source": false
 }

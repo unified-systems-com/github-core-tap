@@ -27,5 +27,6 @@
         "description": "`owner`: the account the package lives under (always present). `repository`: GitHub's own package-to-repository link, present only when the package was pushed with a source label or linked by hand."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

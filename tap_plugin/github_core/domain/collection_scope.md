@@ -22,9 +22,9 @@ It is also the seam two other builds land into. The **visibility assessment** (g
 
 ## Identity
 
-Natural key: **the `collection_job` entity id** — `uuid5(ns, "github_core__collection_scope:<job-id>")`, minted by `identity.collection_scope_id(run_id)`.
+Natural key: **`tap_run_id`, the `collection_job` entity id**. In a batch the node is named by the ref `github_core__collection_scope:<job-id>`, from `identity.collection_scope_id(run_id)`.
 
-One scope per run by construction. A re-run is a new job and therefore a new scope; nothing upserts over an earlier run's statement, which is what makes the history readable. The job id is a core (tap_cares) entity id this plugin holds as a string and never imports a model for — the join is the `SCOPES_RUN` edge, and `run_id` is the same value carried as a field so a scope can be found from its run without a traversal.
+One scope per run by construction. A re-run is a new job and therefore a new scope; nothing upserts over an earlier run's statement, which is what makes the history readable. The job id is a core (tap_cares) entity id this plugin holds as a string and never imports a model for — the join is the `SCOPES_RUN` edge, and `tap_run_id` is the same value carried as a field so a scope can be found from its run without a traversal. The type is run-minted (`RunMinted`, tap's `req-tap-cares-run-id`): core supplies `tap_run_id`, fills it with the submitting run's id, and the collector never sends it.
 
 ## Boundaries
 
@@ -77,7 +77,7 @@ Executed 2026-09-15 on a spawned stack (`gc-scope-node`, App credential, owner `
 
 ## Fields
 
-- `run_id` — the `collection_job` entity id this statement is about. Part of identity; held as a string because the job is a core type this plugin does not import.
+- `tap_run_id` — the id of the run that minted this statement, the `collection_job` entity id. The whole of identity. Supplied and filled by core; written once.
 - `observed_at` — when the scope was established: the start of the run, before anything was weighed in on. What "when did we stop being able to see X" orders by.
 - `credential_kinds` — `["app"]`, `["pat"]` or both: what the envelope held. Reporting only; never a dispatch order.
 - `installation_id` — GitHub's id of the installation the App token was minted for. Null in a PAT-only run — no installation, not an unknown one.

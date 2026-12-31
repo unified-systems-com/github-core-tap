@@ -30,5 +30,6 @@
         "description": "GitHub's own explanation of the failure, verbatim (`Required status check \"gate\" is expected.`). Preserved rather than re-worded \u2014 it names the specific check."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

@@ -62,4 +62,7 @@ def create_configuration(
         name=f"test configuration of {component}",
         settings=account_settings() if settings is None else settings,
         secret_ref=secret_ref,
+        # Required on a collector configuration from tap 0.10; these keep retirement off.
+        reconcile_authority=False,
+        reconcile_budget=0,
     )

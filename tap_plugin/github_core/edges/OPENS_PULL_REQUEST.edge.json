@@ -26,5 +26,6 @@
         "description": "GitHub's `CommentAuthorAssociation` for the author on this repository (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, NONE, MANNEQUIN) — settles whether the proposal came from inside or outside the trust boundary."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

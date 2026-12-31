@@ -31,5 +31,6 @@
         "description": "Derived-link provenance: the exact value the rule matched on — WHAT the derivation keyed on."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }

@@ -36,6 +36,7 @@ from tap_plugin.github_core.models.collection_scope import (
     CollectionScope,
 )
 
+from tap_cares.runs import is_run_minted
 from tap_cares.tests.fakes import fake_config
 from tap_grid.services import create_node
 
@@ -70,7 +71,7 @@ _SELECTED = {
 
 def _scope_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "run_id": str(uuid4()),
+        "tap_run_id": str(uuid4()),
         "observed_at": "2026-09-14T12:00:00Z",
         "credential_kinds": ["app"],
         "installation_id": 7,
@@ -176,7 +177,8 @@ class TestEmission:
         assert node["entity"]["entity_type"] == "github_core__collection_scope"
         assert envelope_key(node) == str(collection_scope_id(job))
         assert node["entity"]["dimensions"] == {"git.host": "github.com", "github.observation": "execution"}
-        assert node["node"]["run_id"] == str(job)
+        # Run-minted: the collector names no run, and core stamps `tap_run_id` at import.
+        assert "run_id" not in node["node"] and "tap_run_id" not in node["node"]
         assert node["node"]["observed_at"] == "2026-09-14T12:00:00Z"
         assert node["node"]["credential_kinds"] == ["app"]
         assert node["node"]["installation_id"] == 7
@@ -435,10 +437,11 @@ class TestModelShape:
         assert collection_scope_id(job) == collection_scope_id(str(job))
         assert collection_scope_id(job) != collection_scope_id(uuid4())
         # A batch-local ref since Issue# 162, not a minted id: the run is still the whole of
-        # the key, and `CollectionScope.NATURAL_KEY` declares the `run_id` field it is read off.
+        # the key, and `CollectionScope.NATURAL_KEY` declares core's `tap_run_id` (the type is run-minted).
         assert isinstance(collection_scope_id(job), Ref)
         assert str(collection_scope_id(job)) == f"github_core__collection_scope:{job}"
-        assert CollectionScope.NATURAL_KEY == ("run_id",)
+        assert CollectionScope.NATURAL_KEY == ("tap_run_id",)
+        assert is_run_minted(CollectionScope)
 
 
 class TestPlan:

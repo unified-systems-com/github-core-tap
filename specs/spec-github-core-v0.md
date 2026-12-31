@@ -280,7 +280,7 @@ Natural-key inputs:
 | `actions_artifact` | `owner/repo` + GitHub's artifact id |
 | `actions_secret` | scope + owner login + `owner/repo` + environment name + secret name |
 | `app_installation` | GitHub's installation id (unique platform-wide) |
-| `collection_scope` | the `collection_job` entity id — one scope per run |
+| `collection_scope` | `tap_run_id`, the `collection_job` entity id core stamps on a run-minted type — one scope per run |
 | `pull_request` | the BASE `owner/repo` + the PR number |
 | `github_custom_property` | owner login + the property name as reported |
 | `status_check` | owner login + the context string (case-sensitive) |

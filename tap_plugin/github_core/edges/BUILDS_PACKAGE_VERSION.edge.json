@@ -32,5 +32,6 @@
         "description": "Whether a build attestation vouches for this run producing this version. Three states: null means no attestation surface has been read \u2014 never `false`, which would be a claim."
       }
     }
-  }
+  },
+  "at_most_one_live_per_source": false
 }
