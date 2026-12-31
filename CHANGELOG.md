@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.16.0](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.7...v0.16.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* requires tap 0.10 and the 0.10 releases of identity_core, git_core, compliance_core, computing_core and sigstore_core. github_core__collection_scope carries tap_run_id in place of run_id.
+
+### Bug Fixes
+
+* run on tap 0.10 ([190d516](https://github.com/unified-systems-com/github-core-tap/commit/190d516deb078c3a05dd4cf718f67649ec3356ac)), refs [#288](https://github.com/unified-systems-com/github-core-tap/issues/288) [#290](https://github.com/unified-systems-com/github-core-tap/issues/290)
+
 ## [0.15.7](https://github.com/unified-systems-com/github-core-tap/compare/v0.15.6...v0.15.7) (2026-12-16)
 
 
