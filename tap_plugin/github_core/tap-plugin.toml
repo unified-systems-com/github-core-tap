@@ -1,6 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.16.0" # x-release-please-version
-requires_tap = ">=0.10.0-rc.1"  # tap 0.10 is a breaking release: it boots fresh grids only, and it requires install.offline in boot records and at_most_one_live_per_source on edge types (unified-systems-com/tap#1760)
+requires_tap = ">=0.10.0"  # tap 0.10 is a breaking release: it boots fresh grids only, and it requires install.offline in boot records and at_most_one_live_per_source on edge types (unified-systems-com/tap#1760)
 slug = "github_core"
 name = "TAP GitHub Core"
 description = "GitHub Actions models — the pipeline as declared (workflows, jobs, rulesets, environments) and as run (runs, jobs, runners, caches) — and what it produces (releases, artifacts, packages)."
